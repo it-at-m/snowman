@@ -1,6 +1,6 @@
 version = 1
-revision = 3
-requires-python = "==3.13.11"
+revision = 5
+requires-python = "==3.13.12"
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -2301,6 +2301,7 @@ wheels = [
 name = "snow-search-indexer"
 version = "0.1.0"
 source = { virtual = "." }
+default-groups = ["lint"]
 dependencies = [
     { name = "authlib" },
     { name = "fastembed" },

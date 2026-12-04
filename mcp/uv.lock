@@ -1,6 +1,6 @@
 version = 1
-revision = 3
-requires-python = "==3.13.11"
+revision = 5
+requires-python = "==3.13.12"
 
 [[package]]
 name = "annotated-types"
@@ -1149,6 +1149,7 @@ wheels = [
 name = "snow-search-mcp"
 version = "0.1.0"
 source = { editable = "." }
+default-groups = ["lint"]
 dependencies = [
     { name = "cohere" },
     { name = "fastembed" },
