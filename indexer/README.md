@@ -55,15 +55,27 @@ The indexer accepts `VDB_COLLECTION_NAME`. For compatibility with the MCP config
 
 ## ServiceNow loader
 
-Set `SERVICENOW_URL` to the complete Knowledge API endpoint, including the knowledge-base selector:
+Set `SERVICENOW_URL` to the Knowledge API articles endpoint. To index multiple
+knowledge bases together as one authoritative snapshot, configure their ServiceNow
+sys_ids in `servicenow_knowledge_base_ids`, replacing the placeholder values in
+the example configuration with your own. The loader paginates each KB and combines their
+articles in one run; each article's `knowledge_base_id` metadata contains its
+stable KB sys_id for retrieval filtering.
 
 ```dotenv
-SERVICENOW_URL=https://example.service-now.com/api/sn_km_api/knowledge/articles?kb=knowledge-base-sys-id
+SERVICENOW_URL=https://example.service-now.com/api/sn_km_api/knowledge/articles
 SERVICENOW_CLIENT_ID=...
 SERVICENOW_CLIENT_SECRET=...
 ```
 
-The loader follows pagination until every published article has been read, fetches each article's full content, and converts its HTML to Markdown. Each LangChain document includes a `scope` metadata value of `user`, `admin`, or `general`, derived from `meta_description`. Articles mentioning both users and administrators are `general`. ServiceNow attachments are kept as links in the `attachments` metadata value and are not downloaded or parsed.
+For backward compatibility, omitting `servicenow_knowledge_base_ids` leaves the
+URL unchanged, including any `kb` selector already present. The loader follows
+pagination for each configured KB, fetches each article's full content, and
+converts its HTML to Markdown. Each document includes a `scope` metadata value
+of `user`, `admin`, or `general`, derived from `meta_description`. Articles
+mentioning both users and administrators are `general`. ServiceNow attachments
+are kept as links in the `attachments` metadata value and are not downloaded or
+parsed.
 
 Run verification from this directory:
 
