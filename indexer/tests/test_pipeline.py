@@ -44,7 +44,15 @@ class IndexingPipelineTests(unittest.TestCase):
     def test_chunks_are_deterministic_batched_and_enriched(self):
         recorder = RecordingIndexer()
         pipeline = IndexingPipeline(self.settings(), recorder)
-        source = StaticSource([Document(id="one", page_content="alpha beta gamma", metadata={"title": "A"})])
+        source = StaticSource(
+            [
+                Document(
+                    id="one",
+                    page_content="alpha beta gamma",
+                    metadata={"title": "A", "knowledge_base_id": "stable-kb-id"},
+                )
+            ]
+        )
 
         first = pipeline.run(source)
         first_chunks = [chunk for batch in recorder.batches for chunk in batch]
@@ -63,6 +71,7 @@ class IndexingPipelineTests(unittest.TestCase):
         self.assertEqual(64, len(first_chunks[0].metadata["_index"]["content_hash"]))
         self.assertEqual(64, len(first_chunks[0].metadata["_index"]["embedding_fingerprint"]))
         self.assertEqual("A", first_chunks[0].metadata["title"])
+        self.assertEqual("stable-kb-id", first_chunks[0].metadata["knowledge_base_id"])
         self.assertEqual(first.run_id, recorder.pruned_run_id)
 
     def test_empty_snapshot_preserves_existing_points_by_default(self):

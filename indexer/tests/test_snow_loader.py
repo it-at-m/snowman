@@ -109,6 +109,7 @@ class SnowLoaderTests(unittest.TestCase):
         self.assertEqual("custom-snow-kb", documents[0].metadata["source_id"])
         self.assertEqual("user", documents[0].metadata["scope"])
         self.assertEqual("eAkte", documents[0].metadata["knowledge_base"])
+        self.assertEqual("kb-id", documents[0].metadata["knowledge_base_id"])
         self.assertEqual("2026-08-02T11:00:00", documents[0].metadata["updated_at"])
         self.assertEqual("guide.pdf", documents[0].metadata["attachments"][0]["file_name"])
         self.assertEqual("general", documents[1].metadata["scope"])
