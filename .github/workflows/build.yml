@@ -9,7 +9,7 @@ on:
 jobs:
   check-mcp:
     name: Check MCP
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     permissions:
       contents: read
@@ -81,7 +81,7 @@ jobs:
 
   check-indexer:
     name: Check indexer
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     permissions:
       contents: read
