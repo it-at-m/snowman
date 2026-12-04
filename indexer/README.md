@@ -29,6 +29,11 @@ One run must return the complete authoritative snapshot for one collection. If s
 
 Chunks receive deterministic point IDs and the current run ID. Only after acquisition and every upload completes does the pipeline delete points from older runs. A failed run therefore never performs stale-point deletion.
 
+The ServiceNow adapter scopes pruning to its `source_id` and configured KB IDs.
+Other sources and KBs in the same collection are preserved. An incomplete
+article-list response or article without readable content fails the snapshot
+before pruning can run.
+
 An empty snapshot fails safely by default. Set `ALLOW_EMPTY_SNAPSHOT=true` only when an empty source should deliberately clear the collection.
 
 Existing collections are validated against the configured dense/hybrid mode and vector names. Incompatible collections fail with an error and are never recreated automatically.

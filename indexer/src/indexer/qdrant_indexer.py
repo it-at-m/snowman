@@ -10,6 +10,7 @@ from qdrant_client.models import (
     Distance,
     FieldCondition,
     Filter,
+    MatchAny,
     MatchValue,
     OverwritePayloadOperation,
     SetPayload,
@@ -169,19 +170,30 @@ class QdrantIndexer:
 
         return upserted_ids
 
-    def prune_stale(self, run_id: str) -> int:
+    def prune_stale(
+        self,
+        run_id: str,
+        *,
+        source_id: str | None = None,
+        knowledge_base_ids: Sequence[str] | None = None,
+    ) -> int:
         """Delete points not written by the completed snapshot run."""
         client = self._qdrant_client()
         collection = self.config.collection_name
         if not client.collection_exists(collection):
             return 0
 
-        stale_filter = Filter(
-            must_not=[
-                FieldCondition(key="metadata._index.run_id", match=MatchValue(value=run_id)),
-                FieldCondition(key="metadata.knowledge_base", match=MatchValue(value="eAkte_handbuch")),
-            ]
-        )
+        run_condition = FieldCondition(key="metadata._index.run_id", match=MatchValue(value=run_id))
+        if source_id:
+            must_conditions = [FieldCondition(key="metadata.source_id", match=MatchValue(value=source_id))]
+            if knowledge_base_ids:
+                knowledge_base_match = (
+                    MatchValue(value=knowledge_base_ids[0]) if len(knowledge_base_ids) == 1 else MatchAny(any=list(knowledge_base_ids))
+                )
+                must_conditions.append(FieldCondition(key="metadata.knowledge_base_id", match=knowledge_base_match))
+            stale_filter = Filter(must=must_conditions, must_not=[run_condition])
+        else:
+            stale_filter = Filter(must_not=[run_condition])
         stale_count = client.count(collection_name=collection, count_filter=stale_filter, exact=True).count
         if stale_count:
             client.delete(collection_name=collection, points_selector=stale_filter, wait=True)
