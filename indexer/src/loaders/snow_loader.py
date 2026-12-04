@@ -54,6 +54,13 @@ class SnowLoader:
         query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key.lower() != "kb"]
         return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
+    @property
+    def prune_scope(self) -> dict[str, str | list[str] | None]:
+        return {
+            "source_id": self._source_id,
+            "knowledge_base_ids": self._knowledge_base_ids or None,
+        }
+
     @staticmethod
     def _field(fields: dict, name: str, display: bool = False):
         field = fields.get(name, {})
@@ -162,7 +169,10 @@ class SnowLoader:
 
                 response = self._session.get(self._articles_url, params=params, verify=self._verify_ssl)
                 response.raise_for_status()
-                articles = response.json().get("result", {}).get("articles", [])
+                result = response.json().get("result")
+                if not isinstance(result, dict) or not isinstance(result.get("articles"), list):
+                    raise RuntimeError("ServiceNow returned an incomplete article list response")
+                articles = result["articles"]
                 if not articles:
                     logger.info(
                         "No more ServiceNow articles found at offset %s for knowledge base %s",
@@ -182,8 +192,7 @@ class SnowLoader:
                     content = self._article_content(detail)
                     page_content = markdownify(content, heading_style="ATX")
                     if not page_content.strip():
-                        logger.warning("Skipping ServiceNow article %s because it has no content", sys_id)
-                        continue
+                        raise RuntimeError(f"ServiceNow article {sys_id} has no readable content")
 
                     source = f"{self._portal_url}{article.get('link')}"
 

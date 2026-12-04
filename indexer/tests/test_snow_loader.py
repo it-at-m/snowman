@@ -175,10 +175,15 @@ class SnowLoaderTests(unittest.TestCase):
             servicenow_url="https://example.invalid/api/articles?kb=legacy&view=published",
             servicenow_knowledge_base_ids=["kb-one", "kb-two"],
         )
+        loader = SnowLoader(settings)
 
-        documents = SnowLoader(settings).load_documents()
+        documents = loader.load_documents()
 
         self.assertEqual(["first-id", "first-id-2", "second-id"], [document.id for document in documents])
+        self.assertEqual(
+            {"source_id": "custom-snow-kb", "knowledge_base_ids": ["kb-one", "kb-two"]},
+            loader.prune_scope,
+        )
         self.assertEqual(["kb-one", "kb-one", "kb-two"], [document.metadata["knowledge_base_id"] for document in documents])
         self.assertEqual(["KB One", "KB One", "KB Two"], [document.metadata["knowledge_base"] for document in documents])
         list_calls = [call for call in session.get.call_args_list if "params" in call.kwargs]
@@ -206,7 +211,21 @@ class SnowLoaderTests(unittest.TestCase):
         self.assertEqual(["kb-one", "kb-two"], [call.kwargs["params"]["kb"] for call in list_calls])
 
     @patch("src.loaders.snow_loader.requests.Session")
-    def test_skips_articles_without_content(self, session_class):
+    def test_rejects_incomplete_page_response_for_later_knowledge_base(self, session_class):
+        session = session_class.return_value
+        session.headers = {}
+        session.post.return_value = Response({"access_token": "token"})
+        session.get.side_effect = [
+            Response({"result": {"articles": []}}),
+            Response({"result": {}}),
+        ]
+        settings = self.settings(servicenow_knowledge_base_ids=["kb-one", "kb-two"])
+
+        with self.assertRaisesRegex(RuntimeError, "incomplete article list response"):
+            SnowLoader(settings).load_documents()
+
+    @patch("src.loaders.snow_loader.requests.Session")
+    def test_fails_instead_of_returning_an_incomplete_snapshot_for_empty_content(self, session_class):
         session = session_class.return_value
         session.headers = {}
         session.post.return_value = Response({"access_token": "token"})
@@ -226,11 +245,8 @@ class SnowLoaderTests(unittest.TestCase):
             Response({"result": {"articles": []}}),
         ]
 
-        documents = SnowLoader(self.settings()).load_documents()
-
-        self.assertEqual(1, len(documents))
-        self.assertEqual("text-id", documents[0].id)
-        self.assertIn("Text body", documents[0].page_content)
+        with self.assertRaisesRegex(RuntimeError, "empty-id.*no readable content"):
+            SnowLoader(self.settings()).load_documents()
 
     def test_assigns_user_admin_and_general_scopes(self):
         cases = {
