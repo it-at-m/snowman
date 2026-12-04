@@ -22,6 +22,8 @@ def main() -> None:
             "host": settings.host,
             "port": settings.port,
             "path": settings.path,
+            "allowed_origins": settings.allowed_origins,
+            "allowed_hosts": settings.allowed_hosts,
         },
     )
     server.run(transport=settings.transport)
