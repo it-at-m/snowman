@@ -176,6 +176,7 @@ class SnowLoader:
                             "sys_id": sys_id,
                             "language": detail.get("language"),
                             "knowledge_base": self._field(fields, "kb_knowledge_base", display=True),
+                            "knowledge_base_id": self._field(fields, "kb_knowledge_base"),
                             "category": self._field(fields, "kb_category", display=True),
                             "created_at": self._parse_timestamp(self._field(fields, "sys_created_on")),
                             "updated_at": self._parse_timestamp(self._field(fields, "sys_updated_on")),
