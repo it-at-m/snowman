@@ -238,6 +238,35 @@ class QdrantIndexerTests(unittest.TestCase):
         self.assertEqual(1, deleted)
         self.assertEqual([document.id], [str(point.id) for point in points])
 
+    def test_scoped_prune_only_removes_stale_points_from_configured_source_and_kbs(self):
+        client = QdrantClient(":memory:")
+        client.create_collection("docs", vectors_config={"dense": VectorParams(size=2, distance=Distance.COSINE)})
+        seeded = [
+            (1, {"source_id": "snow-kb", "knowledge_base_id": "kb-one", "_index": {"run_id": "old"}}),
+            (2, {"source_id": "snow-kb", "knowledge_base_id": "kb-one", "_index": {"run_id": "current"}}),
+            (3, {"source_id": "snow-kb", "knowledge_base_id": "other-kb", "_index": {"run_id": "old"}}),
+            (4, {"source_id": "other-source", "knowledge_base_id": "kb-one", "_index": {"run_id": "old"}}),
+        ]
+        client.upsert(
+            "docs",
+            [
+                PointStruct(
+                    id=point_id,
+                    vector={"dense": [1.0, 1.0]},
+                    payload={"page_content": f"point {point_id}", "metadata": metadata},
+                )
+                for point_id, metadata in seeded
+            ],
+        )
+        settings = IndexerSettings(_env_file=None, collection_name="docs", indexing_mode="dense")
+        indexer = QdrantIndexer(settings, client=client, dense_embedding_model=FakeEmbeddings())
+
+        deleted = indexer.prune_stale("current", source_id="snow-kb", knowledge_base_ids=["kb-one", "kb-two"])
+        points, _ = client.scroll("docs", limit=10)
+
+        self.assertEqual(1, deleted)
+        self.assertEqual(["2", "3", "4"], sorted(str(point.id) for point in points))
+
     def test_prune_missing_collection_is_a_noop(self):
         settings = IndexerSettings(_env_file=None, collection_name="missing", indexing_mode="dense")
         indexer = QdrantIndexer(settings, client=QdrantClient(":memory:"), dense_embedding_model=FakeEmbeddings())

@@ -122,7 +122,8 @@ class IndexingPipeline:
         if batch:
             chunk_count += len(self.indexer.upsert_documents(batch))
 
-        deleted_count = self.indexer.prune_stale(run_id)
+        prune_scope = getattr(source, "prune_scope", None)
+        deleted_count = self.indexer.prune_stale(run_id, **prune_scope) if prune_scope else self.indexer.prune_stale(run_id)
         result = IndexingResult(
             run_id=run_id,
             source_documents=source_count,

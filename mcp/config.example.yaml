@@ -20,7 +20,57 @@ retrieval:
       conditions:
         - field: metadata.source_id
           values:
-            - SNOW_EAKTE
+            - snow-kb
+    - name: search_snow_kb_1
+      title: Search ServiceNow KB 1
+      description: Search articles from ServiceNow knowledge base 1.
+      conditions:
+        - field: metadata.source_id
+          values:
+            - snow-kb
+        - field: metadata.knowledge_base_id
+          values:
+            - replace-with-kb-sys-id-1
+    - name: search_snow_kb_2
+      title: Search ServiceNow KB 2
+      description: Search articles from ServiceNow knowledge base 2.
+      conditions:
+        - field: metadata.source_id
+          values:
+            - snow-kb
+        - field: metadata.knowledge_base_id
+          values:
+            - replace-with-kb-sys-id-2
+    - name: search_snow_kb_3
+      title: Search ServiceNow KB 3
+      description: Search articles from ServiceNow knowledge base 3.
+      conditions:
+        - field: metadata.source_id
+          values:
+            - snow-kb
+        - field: metadata.knowledge_base_id
+          values:
+            - replace-with-kb-sys-id-3
+    - name: search_snow_kb_4
+      title: Search ServiceNow KB 4
+      description: Search articles from ServiceNow knowledge base 4.
+      conditions:
+        - field: metadata.source_id
+          values:
+            - snow-kb
+        - field: metadata.knowledge_base_id
+          values:
+            - replace-with-kb-sys-id-4
+    - name: search_snow_kb_5
+      title: Search ServiceNow KB 5
+      description: Search articles from ServiceNow knowledge base 5.
+      conditions:
+        - field: metadata.source_id
+          values:
+            - snow-kb
+        - field: metadata.knowledge_base_id
+          values:
+            - replace-with-kb-sys-id-5
     - name: search_handbook
       title: Search Handbook
       description: Search documents marked as handbook content.

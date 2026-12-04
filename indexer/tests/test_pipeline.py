@@ -6,8 +6,9 @@ from src.indexer.pipeline import EmptySnapshotError, IndexingPipeline, InvalidSo
 
 
 class StaticSource:
-    def __init__(self, documents):
+    def __init__(self, documents, prune_scope=None):
         self.documents = documents
+        self.prune_scope = prune_scope
 
     def load_documents(self):
         return iter(self.documents)
@@ -17,6 +18,7 @@ class RecordingIndexer:
     def __init__(self, *, fail=False):
         self.batches = []
         self.pruned_run_id = None
+        self.prune_scope = None
         self.fail = fail
 
     def upsert_documents(self, documents):
@@ -25,8 +27,9 @@ class RecordingIndexer:
         self.batches.append(list(documents))
         return [document.id for document in documents]
 
-    def prune_stale(self, run_id):
+    def prune_stale(self, run_id, **scope):
         self.pruned_run_id = run_id
+        self.prune_scope = scope
         return 3
 
 
@@ -44,7 +47,15 @@ class IndexingPipelineTests(unittest.TestCase):
     def test_chunks_are_deterministic_batched_and_enriched(self):
         recorder = RecordingIndexer()
         pipeline = IndexingPipeline(self.settings(), recorder)
-        source = StaticSource([Document(id="one", page_content="alpha beta gamma", metadata={"title": "A"})])
+        source = StaticSource(
+            [
+                Document(
+                    id="one",
+                    page_content="alpha beta gamma",
+                    metadata={"title": "A", "knowledge_base_id": "stable-kb-id"},
+                )
+            ]
+        )
 
         first = pipeline.run(source)
         first_chunks = [chunk for batch in recorder.batches for chunk in batch]
@@ -63,7 +74,17 @@ class IndexingPipelineTests(unittest.TestCase):
         self.assertEqual(64, len(first_chunks[0].metadata["_index"]["content_hash"]))
         self.assertEqual(64, len(first_chunks[0].metadata["_index"]["embedding_fingerprint"]))
         self.assertEqual("A", first_chunks[0].metadata["title"])
+        self.assertEqual("stable-kb-id", first_chunks[0].metadata["knowledge_base_id"])
         self.assertEqual(first.run_id, recorder.pruned_run_id)
+
+    def test_passes_source_prune_scope_to_indexer(self):
+        scope = {"source_id": "snow-kb", "knowledge_base_ids": ["kb-one", "kb-two"]}
+        recorder = RecordingIndexer()
+        source = StaticSource([Document(id="one", page_content="article")], prune_scope=scope)
+
+        IndexingPipeline(self.settings(), recorder).run(source)
+
+        self.assertEqual(scope, recorder.prune_scope)
 
     def test_empty_snapshot_preserves_existing_points_by_default(self):
         recorder = RecordingIndexer()
@@ -82,6 +103,19 @@ class IndexingPipelineTests(unittest.TestCase):
         source = StaticSource([Document(id="one", page_content="alpha beta gamma")])
         with self.assertRaises(RuntimeError):
             IndexingPipeline(self.settings(indexing_batch_size=1), recorder).run(source)
+        self.assertIsNone(recorder.pruned_run_id)
+
+    def test_incomplete_source_snapshot_never_prunes(self):
+        def incomplete_documents():
+            yield Document(id="one", page_content="first article")
+            raise RuntimeError("second KB failed")
+
+        recorder = RecordingIndexer()
+        source = StaticSource(incomplete_documents())
+
+        with self.assertRaisesRegex(RuntimeError, "second KB failed"):
+            IndexingPipeline(self.settings(indexing_batch_size=1), recorder).run(source)
+
         self.assertIsNone(recorder.pruned_run_id)
 
     def test_rejects_invalid_documents(self):
