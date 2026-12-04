@@ -21,18 +21,19 @@ def field(value, display_value=None):
 
 
 class SnowLoaderTests(unittest.TestCase):
-    def settings(self):
-        return SnowSettings(
-            _env_file=None,
-            servicenow_url="https://example.invalid/api/sn_km_api/knowledge/articles?kb=kb-id",
-            servicenow_client_id="client",
-            servicenow_client_secret=" secret ",
-            servicenow_page_size=2,
-            servicenow_languages="de,en",
-            servicenow_source_id="custom-snow-kb",
-            http_proxy="http://proxy.example.invalid:8080",
-            https_proxy="http://proxy.example.invalid:8443",
-        )
+    def settings(self, **overrides):
+        values = {
+            "servicenow_url": "https://example.invalid/api/sn_km_api/knowledge/articles?kb=kb-id",
+            "servicenow_client_id": "client",
+            "servicenow_client_secret": " secret ",
+            "servicenow_page_size": 2,
+            "servicenow_languages": "de,en",
+            "servicenow_source_id": "custom-snow-kb",
+            "http_proxy": "http://proxy.example.invalid:8080",
+            "https_proxy": "http://proxy.example.invalid:8443",
+        }
+        values.update(overrides)
+        return SnowSettings(_env_file=None, **values)
 
     @patch("src.loaders.snow_loader.requests.Session")
     def test_loads_all_pages_as_documents(self, session_class):
@@ -126,6 +127,83 @@ class SnowLoaderTests(unittest.TestCase):
         list_calls = [call for call in session.get.call_args_list if "params" in call.kwargs]
         self.assertEqual([0, 2], [call.kwargs["params"]["offset"] for call in list_calls])
         self.assertIn("?kb=kb-id", list_calls[0].args[0])
+
+    @patch("src.loaders.snow_loader.requests.Session")
+    def test_loads_each_configured_knowledge_base_in_one_snapshot(self, session_class):
+        session = session_class.return_value
+        session.headers = {}
+        session.post.return_value = Response({"access_token": "token"})
+        session.get.side_effect = [
+            Response(
+                {
+                    "result": {
+                        "articles": [
+                            {
+                                "id": "kb_knowledge:first-id",
+                                "title": "First",
+                                "fields": {"kb_knowledge_base": field("kb-one", "KB One")},
+                            },
+                            {
+                                "id": "kb_knowledge:first-id-2",
+                                "title": "First Two",
+                                "fields": {"kb_knowledge_base": field("kb-one", "KB One")},
+                            },
+                        ]
+                    }
+                }
+            ),
+            Response({"result": {"sys_id": "first-id", "content": "<p>First</p>"}}),
+            Response({"result": {"sys_id": "first-id-2", "content": "<p>First two</p>"}}),
+            Response({"result": {"articles": []}}),
+            Response(
+                {
+                    "result": {
+                        "articles": [
+                            {
+                                "id": "kb_knowledge:second-id",
+                                "title": "Second",
+                                "fields": {"kb_knowledge_base": field("kb-two", "KB Two")},
+                            }
+                        ]
+                    }
+                }
+            ),
+            Response({"result": {"sys_id": "second-id", "content": "<p>Second</p>"}}),
+            Response({"result": {"articles": []}}),
+        ]
+        settings = self.settings(
+            servicenow_url="https://example.invalid/api/articles?kb=legacy&view=published",
+            servicenow_knowledge_base_ids=["kb-one", "kb-two"],
+        )
+
+        documents = SnowLoader(settings).load_documents()
+
+        self.assertEqual(["first-id", "first-id-2", "second-id"], [document.id for document in documents])
+        self.assertEqual(["kb-one", "kb-one", "kb-two"], [document.metadata["knowledge_base_id"] for document in documents])
+        self.assertEqual(["KB One", "KB One", "KB Two"], [document.metadata["knowledge_base"] for document in documents])
+        list_calls = [call for call in session.get.call_args_list if "params" in call.kwargs]
+        self.assertEqual(["kb-one", "kb-one", "kb-two", "kb-two"], [call.kwargs["params"]["kb"] for call in list_calls])
+        self.assertEqual([0, 2], [call.kwargs["params"]["offset"] for call in list_calls[:2]])
+        self.assertEqual([0, 1], [call.kwargs["params"]["offset"] for call in list_calls[2:]])
+        self.assertTrue(all("kb=legacy" not in call.args[0] for call in list_calls))
+        self.assertTrue(all("view=published" in call.args[0] for call in list_calls))
+
+    @patch("src.loaders.snow_loader.requests.Session")
+    def test_propagates_failure_while_loading_a_configured_knowledge_base(self, session_class):
+        session = session_class.return_value
+        session.headers = {}
+        session.post.return_value = Response({"access_token": "token"})
+        session.get.side_effect = [
+            Response({"result": {"articles": []}}),
+            RuntimeError("second KB unavailable"),
+        ]
+        settings = self.settings(servicenow_knowledge_base_ids=["kb-one", "kb-two"])
+
+        with self.assertRaisesRegex(RuntimeError, "second KB unavailable"):
+            SnowLoader(settings).load_documents()
+
+        list_calls = [call for call in session.get.call_args_list if "params" in call.kwargs]
+        self.assertEqual(["kb-one", "kb-two"], [call.kwargs["params"]["kb"] for call in list_calls])
 
     @patch("src.loaders.snow_loader.requests.Session")
     def test_skips_articles_without_content(self, session_class):

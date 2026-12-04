@@ -8,7 +8,13 @@ indexer:
   allow_empty_snapshot: false
 
 servicenow:
-  servicenow_url: https://example.service-now.com/api/sn_km_api/knowledge/articles?kb=knowledge-base-sys-id
+  servicenow_url: https://example.service-now.com/api/sn_km_api/knowledge/articles
+  servicenow_knowledge_base_ids:
+    - replace-with-kb-sys-id-1
+    - replace-with-kb-sys-id-2
+    - replace-with-kb-sys-id-3
+    - replace-with-kb-sys-id-4
+    - replace-with-kb-sys-id-5
   servicenow_source_id: snow-kb
   servicenow_oauth_scope: knowledge
   servicenow_verify_ssl: true
