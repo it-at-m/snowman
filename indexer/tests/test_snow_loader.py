@@ -225,7 +225,7 @@ class SnowLoaderTests(unittest.TestCase):
             SnowLoader(settings).load_documents()
 
     @patch("src.loaders.snow_loader.requests.Session")
-    def test_fails_instead_of_returning_an_incomplete_snapshot_for_empty_content(self, session_class):
+    def test_skips_empty_article_logs_url_and_marks_snapshot_incomplete(self, session_class):
         session = session_class.return_value
         session.headers = {}
         session.post.return_value = Response({"access_token": "token"})
@@ -234,19 +234,60 @@ class SnowLoaderTests(unittest.TestCase):
                 {
                     "result": {
                         "articles": [
-                            {"id": "kb_knowledge:empty-id", "number": "KB003", "title": "Empty", "fields": {}},
+                            {
+                                "id": "kb_knowledge:empty-id",
+                                "number": "KB003",
+                                "title": "Empty",
+                                "link": "/article/KB003",
+                                "fields": {},
+                            },
+                            {
+                                "id": "kb_knowledge:html-id",
+                                "link": "https://example.invalid/article/KB005",
+                                "fields": {},
+                            },
                             {"id": "kb_knowledge:text-id", "number": "KB004", "title": "Text", "fields": {}},
                         ]
                     }
                 }
             ),
             Response({"result": {"sys_id": "empty-id", "number": "KB003", "content": [], "text": " ", "article_body": None}}),
+            Response({"result": {"sys_id": "html-id", "content": "<p> </p>"}}),
             Response({"result": {"sys_id": "text-id", "number": "KB004", "content": "", "text": "<p>Text body</p>"}}),
             Response({"result": {"articles": []}}),
         ]
 
-        with self.assertRaisesRegex(RuntimeError, "empty-id.*no readable content"):
-            SnowLoader(self.settings()).load_documents()
+        loader = SnowLoader(self.settings(service_portal_url="https://portal.example.invalid"))
+        with self.assertLogs("src.loaders.snow_loader", level="WARNING") as logs:
+            documents = loader.load_documents()
+
+        self.assertEqual(["text-id"], [document.id for document in documents])
+        self.assertFalse(loader.snapshot_complete)
+        self.assertIn("empty-id", logs.output[0])
+        self.assertIn("https://portal.example.invalid/article/KB003", logs.output[0])
+        self.assertIn("html-id", logs.output[1])
+        self.assertIn("https://example.invalid/article/KB005", logs.output[1])
+
+    @patch("src.loaders.snow_loader.requests.Session")
+    def test_empty_article_without_portal_link_logs_detail_url_and_resets_status(self, session_class):
+        session = session_class.return_value
+        session.headers = {}
+        session.post.return_value = Response({"access_token": "token"})
+        session.get.side_effect = [
+            Response({"result": {"articles": [{"id": "kb_knowledge:empty-id"}]}}),
+            Response({"result": {"sys_id": "empty-id", "content": " "}}),
+            Response({"result": {"articles": []}}),
+            Response({"result": {"articles": []}}),
+        ]
+        loader = SnowLoader(self.settings())
+
+        with self.assertLogs("src.loaders.snow_loader", level="WARNING") as logs:
+            self.assertEqual([], loader.load_documents())
+        self.assertIn("https://example.invalid/api/sn_km_api/knowledge/articles/empty-id", logs.output[0])
+        self.assertFalse(loader.snapshot_complete)
+
+        self.assertEqual([], loader.load_documents())
+        self.assertTrue(loader.snapshot_complete)
 
     def test_assigns_user_admin_and_general_scopes(self):
         cases = {

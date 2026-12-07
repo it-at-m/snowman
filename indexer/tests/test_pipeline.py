@@ -98,6 +98,40 @@ class IndexingPipelineTests(unittest.TestCase):
         self.assertEqual(0, result.chunks_upserted)
         self.assertIsNotNone(recorder.pruned_run_id)
 
+    def test_skipped_source_documents_are_indexed_without_pruning(self):
+        recorder = RecordingIndexer()
+
+        class PartiallyReadableSource:
+            snapshot_complete = True
+
+            def load_documents(self):
+                yield Document(id="one", page_content="article")
+                self.snapshot_complete = False
+
+        source = PartiallyReadableSource()
+
+        with self.assertLogs("src.indexer.pipeline", level="WARNING") as logs:
+            result = IndexingPipeline(self.settings(), recorder).run(source)
+
+        self.assertEqual(1, result.source_documents)
+        self.assertTrue(recorder.batches)
+        self.assertEqual(0, result.stale_points_deleted)
+        self.assertIsNone(recorder.pruned_run_id)
+        self.assertIn("prun", logs.output[0].lower())
+
+    def test_all_skipped_documents_preserve_index_even_when_empty_snapshots_allowed(self):
+        for allow_empty in (False, True):
+            with self.subTest(allow_empty=allow_empty):
+                recorder = RecordingIndexer()
+                source = StaticSource([])
+                source.snapshot_complete = False
+
+                result = IndexingPipeline(self.settings(allow_empty_snapshot=allow_empty), recorder).run(source)
+
+                self.assertEqual(0, result.source_documents)
+                self.assertEqual(0, result.stale_points_deleted)
+                self.assertIsNone(recorder.pruned_run_id)
+
     def test_upload_failure_never_prunes(self):
         recorder = RecordingIndexer(fail=True)
         source = StaticSource([Document(id="one", page_content="alpha beta gamma")])

@@ -5,8 +5,8 @@ from langchain_core.documents import Document
 
 
 class DocumentSource(Protocol):
-    """The only interface a source-specific adapter must implement."""
+    """Source adapter. Set snapshot_complete to False when documents were skipped to prevent pruning."""
 
     def load_documents(self) -> Iterable[Document]:
-        """Yield a complete authoritative snapshot of canonical documents."""
+        """Yield canonical documents, normally as a complete authoritative snapshot."""
         ...

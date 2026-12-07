@@ -23,7 +23,7 @@ class MySource:
 
 Each document needs a stable, unique `id`, non-empty `page_content`, and JSON-compatible metadata. The `_index` metadata key is reserved. Replace the `SnowLoader` composition in `src/main.py` with the new adapter; the pipeline itself does not change.
 
-One run must return the complete authoritative snapshot for one collection. If several sources share a collection, combine them behind one source adapter and run the pipeline once.
+One run must normally return the complete authoritative snapshot for one collection. If a source skips documents, it must set `snapshot_complete` to `False` during loading so the pipeline preserves existing points. If several sources share a collection, combine them behind one source adapter and run the pipeline once.
 
 ## Synchronization behavior
 
@@ -31,8 +31,10 @@ Chunks receive deterministic point IDs and the current run ID. Only after acquis
 
 The ServiceNow adapter scopes pruning to its `source_id` and configured KB IDs.
 Other sources and KBs in the same collection are preserved. An incomplete
-article-list response or article without readable content fails the snapshot
-before pruning can run.
+article-list response fails the snapshot before pruning can run. Articles without
+readable content are logged with their URLs and skipped; the remaining articles
+are indexed, but stale-point pruning is disabled for that entire run. Existing
+points for skipped articles and other stale points remain until a complete run.
 
 An empty snapshot fails safely by default. Set `ALLOW_EMPTY_SNAPSHOT=true` only when an empty source should deliberately clear the collection.
 
