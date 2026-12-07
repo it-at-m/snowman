@@ -61,15 +61,11 @@ server-controlled Qdrant filter.
     "conditions": []
   },
   {
-    "name": "search_eakte_knowledge_base",
-    "title": "Search E-Akte knowledge base",
-    "description": "Search E-Akte articles.",
+    "name": "search_snow_kb_1",
+    "title": "Search ServiceNow KB 1",
+    "description": "Search articles from one configured ServiceNow knowledge base.",
     "conditions": [
-      {"field": "metadata.topic", "values": ["eakte"]},
-      {
-        "field": "metadata.knowledgebase",
-        "values": ["general", "key_user"]
-      }
+      {"field": "metadata.knowledge_base_id", "values": ["replace-with-kb-sys-id-1"]}
     ]
   }
 ]
@@ -79,6 +75,15 @@ Base conditions and all conditions within a tool are combined with `AND`.
 Multiple values within one condition are combined with `OR`. Field paths and
 values use exact Qdrant payload matches, so they must already exist in indexed
 documents with the same spelling and casing.
+
+The ServiceNow indexer stores each article's stable KB sys_id in
+`metadata.knowledge_base_id`. The five `search_snow_kb_*` tools in
+`config.example.yaml` show how to configure a separate search filter for each
+KB. Replace every `replace-with-kb-sys-id-*` placeholder with the matching ID
+from your ServiceNow configuration. Keep the `metadata.source_id` base
+condition (`snow-kb`) when these tools should search only this indexer's
+documents. The general `search_snow_knowledge_base` tool remains unfiltered
+across KBs.
 
 Select the individual generated MCP tool in each assistant's custom toolset. To
 add another topic, confirm its existing Qdrant metadata, add another tool entry,

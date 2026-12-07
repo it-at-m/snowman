@@ -63,6 +63,24 @@ servicenow:
         )
         self.assertEqual(["de", "en"], settings.languages_list)
 
+    def test_snow_knowledge_base_ids_are_trimmed_and_unique(self):
+        settings = SnowSettings(
+            _env_file=None,
+            servicenow_knowledge_base_ids=[" kb-one ", "kb-two", "kb-one"],
+        )
+
+        self.assertEqual(["kb-one", "kb-two"], settings.knowledge_base_ids_list)
+
+    def test_snow_knowledge_base_ids_can_be_configured_from_environment(self):
+        with patch.dict(
+            os.environ,
+            {"SERVICENOW_KNOWLEDGE_BASE_IDS": '["kb-one", "kb-two"]'},
+            clear=True,
+        ):
+            settings = SnowSettings(_env_file=None)
+
+        self.assertEqual(["kb-one", "kb-two"], settings.knowledge_base_ids_list)
+
     def test_snow_source_id_is_configurable_and_trimmed(self):
         settings = SnowSettings(
             _env_file=None,

@@ -62,6 +62,26 @@ class RetrievalFilterTests(unittest.TestCase):
         self.assertEqual("metadata.source_id", qdrant_filter.must[0].key)
         self.assertEqual("SNOW_EAKTE_HANDBUCH", qdrant_filter.must[0].match.value)
 
+    def test_tool_can_filter_one_knowledge_base_with_the_stable_kb_id(self) -> None:
+        base_conditions = [RetrievalFilterCondition(field="metadata.source_id", values=["snow-kb"])]
+        tool = RetrievalToolSettings(
+            name="search_snow_kb",
+            title="Search one SNOW knowledge base",
+            description="Search articles from one configured knowledge base.",
+            conditions=[
+                RetrievalFilterCondition(
+                    field="metadata.knowledge_base_id",
+                    values=["replace-with-kb-sys-id"],
+                )
+            ],
+        )
+
+        qdrant_filter = build_retrieval_filter(base_conditions, tool)
+
+        self.assertEqual(["metadata.source_id", "metadata.knowledge_base_id"], [item.key for item in qdrant_filter.must])
+        self.assertEqual("snow-kb", qdrant_filter.must[0].match.value)
+        self.assertEqual("replace-with-kb-sys-id", qdrant_filter.must[1].match.value)
+
 
 if __name__ == "__main__":
     unittest.main()

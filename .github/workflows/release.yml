@@ -18,7 +18,7 @@ on:
 jobs:
   release-image:
     name: Release ${{ inputs.app-path }} image
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     permissions:
       contents: write

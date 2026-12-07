@@ -120,6 +120,10 @@ class SnowSettings(YamlSettings):
     servicenow_verify_ssl: bool = True
     servicenow_page_size: int = Field(default=100, ge=1)
     servicenow_languages: str = "de,en"
+    servicenow_knowledge_base_ids: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("SERVICENOW_KNOWLEDGE_BASE_IDS", "SNOW_KNOWLEDGE_BASE_IDS"),
+    )
     servicenow_source_id: str = Field(default="snow-kb", validation_alias=AliasChoices("SERVICENOW_SOURCE_ID", "SNOW_SOURCE_ID"))
     service_portal_url: str | None = Field(default=None, validation_alias=AliasChoices("SERVICENOW_PORTAL_URL", "SNOW_PORTAL_URL"))
     http_proxy: str | None = Field(default=None, validation_alias=AliasChoices("HTTP_PROXY", "VDB_HTTP_PROXY"))
@@ -133,6 +137,19 @@ class SnowSettings(YamlSettings):
             raise ValueError("servicenow_source_id must not be empty")
         return source_id
 
+    @field_validator("servicenow_knowledge_base_ids", mode="before")
+    @classmethod
+    def normalize_knowledge_base_ids(cls, value: list[str] | str | None) -> list[str]:
+        if value is None:
+            return []
+        values = value.split(",") if isinstance(value, str) else value
+        normalized: list[str] = []
+        for item in values:
+            knowledge_base_id = str(item).strip()
+            if knowledge_base_id and knowledge_base_id not in normalized:
+                normalized.append(knowledge_base_id)
+        return normalized
+
     @property
     def proxies(self) -> dict[str, str]:
         return {protocol: proxy for protocol, proxy in (("http", self.http_proxy), ("https", self.https_proxy)) if proxy}
@@ -140,6 +157,10 @@ class SnowSettings(YamlSettings):
     @property
     def languages_list(self) -> list[str]:
         return [language.strip() for language in self.servicenow_languages.split(",") if language.strip()]
+
+    @property
+    def knowledge_base_ids_list(self) -> list[str]:
+        return list(self.servicenow_knowledge_base_ids)
 
     @property
     def token_url(self) -> str:

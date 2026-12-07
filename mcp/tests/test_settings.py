@@ -69,6 +69,20 @@ retrieval:
         self.assertEqual("search_manuals", settings.retrieval_tools[0].name)
         self.assertEqual("manual", settings.retrieval_tools[0].conditions[0].values[0])
 
+    def test_example_config_exposes_individual_kb_filters(self) -> None:
+        example_config = Path(__file__).resolve().parents[1] / "config.example.yaml"
+        with patch.dict(os.environ, {"SNOWMAN_CONFIG_FILE": str(example_config)}, clear=True):
+            settings = RetrievalSettings(_env_file=None)
+
+        per_kb_tools = [tool for tool in settings.retrieval_tools if tool.name.startswith("search_snow_kb_")]
+        self.assertEqual(5, len(per_kb_tools))
+        for index, tool in enumerate(per_kb_tools, start=1):
+            with self.subTest(tool=tool.name):
+                self.assertEqual("metadata.source_id", tool.conditions[0].field)
+                self.assertEqual(["snow-kb"], tool.conditions[0].values)
+                self.assertEqual("metadata.knowledge_base_id", tool.conditions[1].field)
+                self.assertEqual([f"replace-with-kb-sys-id-{index}"], tool.conditions[1].values)
+
     def test_collections_are_comma_separated(self) -> None:
         settings = RetrievalSettings(_env_file=None, collections="snow-search, docs ")
 
