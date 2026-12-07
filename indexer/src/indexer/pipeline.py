@@ -114,7 +114,8 @@ class IndexingPipeline:
                     chunk_count += len(self.indexer.upsert_documents(batch))
                     batch.clear()
 
-        if source_count == 0 and not self.config.allow_empty_snapshot:
+        snapshot_complete = getattr(source, "snapshot_complete", True)
+        if source_count == 0 and snapshot_complete and not self.config.allow_empty_snapshot:
             raise EmptySnapshotError(
                 "source returned no documents; existing points were preserved. "
                 "Set ALLOW_EMPTY_SNAPSHOT=true to make an empty snapshot authoritative."
@@ -122,8 +123,12 @@ class IndexingPipeline:
         if batch:
             chunk_count += len(self.indexer.upsert_documents(batch))
 
-        prune_scope = getattr(source, "prune_scope", None)
-        deleted_count = self.indexer.prune_stale(run_id, **prune_scope) if prune_scope else self.indexer.prune_stale(run_id)
+        if snapshot_complete:
+            prune_scope = getattr(source, "prune_scope", None)
+            deleted_count = self.indexer.prune_stale(run_id, **prune_scope) if prune_scope else self.indexer.prune_stale(run_id)
+        else:
+            logger.warning("Skipping stale-point pruning because the source snapshot is incomplete")
+            deleted_count = 0
         result = IndexingResult(
             run_id=run_id,
             source_documents=source_count,

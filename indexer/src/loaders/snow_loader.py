@@ -1,6 +1,6 @@
 import logging
 from datetime import datetime
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
 from langchain_core.documents import Document
@@ -45,6 +45,7 @@ class SnowLoader:
         self._languages = config.languages_list
         self._source_id = config.servicenow_source_id
         self._portal_url = config.service_portal_url
+        self.snapshot_complete = False
         self._session = requests.Session()
         self._session.proxies.update(config.proxies)
 
@@ -127,17 +128,22 @@ class SnowLoader:
         logger.info("ServiceNow authentication succeeded")
         return token
 
-    def _article_detail(self, article_id: str) -> dict:
+    def _article_detail_url(self, article_id: str) -> str:
         sys_id = article_id.split(":", 1)[-1]
+        return f"{self._articles_url.split('?', 1)[0].rstrip('/')}/{sys_id}"
+
+    def _article_detail(self, article_id: str) -> dict:
         response = self._session.get(
-            f"{self._articles_url.split('?', 1)[0].rstrip('/')}/{sys_id}",
+            self._article_detail_url(article_id),
             verify=self._verify_ssl,
         )
         response.raise_for_status()
         return response.json().get("result", {})
 
     def load_documents(self) -> list[Document]:
-        """Return the complete published snapshot for the configured knowledge base."""
+        """Load published articles, marking the snapshot incomplete if any are skipped."""
+        self.snapshot_complete = False
+        skipped_articles = False
         logger.info("Starting ServiceNow knowledge article load")
         self._session.headers.update(
             {
@@ -192,7 +198,14 @@ class SnowLoader:
                     content = self._article_content(detail)
                     page_content = markdownify(content, heading_style="ATX")
                     if not page_content.strip():
-                        raise RuntimeError(f"ServiceNow article {sys_id} has no readable content")
+                        link = article.get("link") or ""
+                        article_url = urljoin(self._portal_url or "", link) if link else ""
+                        url_parts = urlsplit(article_url)
+                        if url_parts.scheme not in ("http", "https") or not url_parts.netloc:
+                            article_url = self._article_detail_url(article["id"])
+                        logger.warning("Skipping ServiceNow article %s with no readable content: %s", sys_id, article_url)
+                        skipped_articles = True
+                        continue
 
                     source = f"{self._portal_url}{article.get('link')}"
 
@@ -223,6 +236,7 @@ class SnowLoader:
                 logger.info("Loaded %s ServiceNow articles so far", len(documents))
 
         logger.info("Loaded %s ServiceNow KB articles", len(documents))
+        self.snapshot_complete = not skipped_articles
         return documents
 
     def lazy_load(self):
