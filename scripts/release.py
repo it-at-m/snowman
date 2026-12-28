@@ -9,11 +9,12 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("indexer", "mcp")
 STABLE_VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
-RELEASE_VERSION = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
+RELEASE_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:a|alpha|b|beta|c|pre|preview|rc|dev)[.-]?[0-9]+)?$")
 
 
 class ReleaseError(RuntimeError):
@@ -32,18 +33,44 @@ def run(command: list[str], *, capture: bool = False) -> subprocess.CompletedPro
     except FileNotFoundError as error:
         raise ReleaseError(f"Required command not found: {command[0]}") from error
     except subprocess.CalledProcessError as error:
-        details = error.stderr.strip() if error.stderr else error.stdout.strip()
+        details = (error.stderr or error.stdout or "").strip()
         message = f"Command failed ({error.returncode}): {' '.join(command)}"
         if details:
             message += f"\n{details}"
         raise ReleaseError(message) from error
 
 
-def check_preconditions() -> None:
+def origin_repository() -> str:
+    remote_url = run(
+        ["git", "remote", "get-url", "origin"],
+        capture=True,
+    ).stdout.strip()
+    if "://" in remote_url:
+        parsed_url = urlsplit(remote_url)
+        host = parsed_url.hostname
+        path = parsed_url.path
+    else:
+        scp_remote = re.fullmatch(r"(?:[^@/:]+@)?([^:]+):(.+)", remote_url)
+        if scp_remote is None:
+            raise ReleaseError("Could not determine the GitHub repository from origin.")
+        host, path = scp_remote.groups()
+
+    parts = path.strip("/").removesuffix(".git").split("/")
+    if not host or len(parts) != 2 or not all(parts):
+        raise ReleaseError("Could not determine the GitHub repository from origin.")
+
+    owner, repository = parts
+    if host.lower() in {"github.com", "www.github.com"}:
+        return f"{owner}/{repository}"
+    return f"{host}/{owner}/{repository}"
+
+
+def check_preconditions() -> str:
     for command in ("git", "gh", "uv"):
         if shutil.which(command) is None:
             raise ReleaseError(f"Required command not found on PATH: {command}")
 
+    repository = origin_repository()
     run(["gh", "auth", "status"])
 
     branch = run(["git", "branch", "--show-current"], capture=True).stdout.strip()
@@ -58,6 +85,7 @@ def check_preconditions() -> None:
     remote = run(["git", "rev-parse", "origin/main"], capture=True).stdout.strip()
     if local != remote:
         raise ReleaseError("main must match origin/main. Pull or push your changes, then retry.")
+    return repository
 
 
 def latest_tag_version(package: str) -> str:
@@ -139,19 +167,30 @@ def update_project_version(package: str, version: str) -> None:
     project_file.write_text(text, encoding="utf-8", newline="")
 
 
-def dispatch_release(package: str, version: str, *, watch: bool) -> None:
+def dispatch_release(
+    package: str,
+    version: str,
+    *,
+    repository: str,
+    release_commit: str,
+    watch: bool,
+) -> None:
     result = run(
         [
             "gh",
             "workflow",
             "run",
             "release.yml",
+            "--repo",
+            repository,
             "--ref",
             "main",
             "-f",
             f"app-path={package}",
             "-f",
             f"release-version={version}",
+            "-f",
+            f"release-commit={release_commit}",
         ],
         capture=True,
     )
@@ -160,9 +199,35 @@ def dispatch_release(package: str, version: str, *, watch: bool) -> None:
         print(output)
     run_id_match = re.search(r"/actions/runs/(\d+)", output)
     if watch and run_id_match:
-        run(["gh", "run", "watch", run_id_match.group(1), "--exit-status"])
+        run(
+            [
+                "gh",
+                "run",
+                "watch",
+                run_id_match.group(1),
+                "--repo",
+                repository,
+                "--exit-status",
+            ]
+        )
     elif watch:
-        print("Could not determine the workflow run ID; check it with: gh run list --workflow release.yml")
+        raise ReleaseError(
+            f"Could not identify the dispatched workflow run; check it with: gh run list --repo {repository} --workflow release.yml"
+        )
+
+
+def prepare_versions(releases: dict[str, str]) -> None:
+    files = [ROOT / package / filename for package in releases for filename in ("pyproject.toml", "uv.lock")]
+    snapshots = {file_path: file_path.read_bytes() for file_path in files}
+    # Restore before re-raising any failure, including an interrupt during preparation.
+    try:
+        for package, version in releases.items():
+            update_project_version(package, version)
+            run(["uv", "lock", "--project", package])
+    except BaseException:
+        for file_path, contents in snapshots.items():
+            file_path.write_bytes(contents)
+        raise
 
 
 def main() -> int:
@@ -171,7 +236,7 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        check_preconditions()
+        repository = check_preconditions()
         selected = choose("Which package do you want to release?", ("indexer", "mcp", "both"))
         packages = PACKAGES if selected == "both" else (selected,)
         release_type = choose("Release type?", ("major", "minor", "patch"))
@@ -193,18 +258,28 @@ def main() -> int:
             print("Release cancelled.")
             return 0
 
-        for package, version in releases.items():
-            update_project_version(package, version)
-            run(["uv", "lock", "--project", package])
+        prepare_versions(releases)
 
         changed_files = [f"{package}/{file}" for package in releases for file in ("pyproject.toml", "uv.lock")]
         run(["git", "add", "--", *changed_files])
-        summary = " and ".join(f"{package} {version}" for package, version in releases.items())
-        run(["git", "commit", "-m", f"release: {summary}"])
-        run(["git", "push", "origin", "main"])
+        staged_files = run(
+            ["git", "diff", "--cached", "--name-only"],
+            capture=True,
+        ).stdout.strip()
+        if staged_files:
+            summary = " and ".join(f"{package} {version}" for package, version in releases.items())
+            run(["git", "commit", "-m", f"release: {summary}"])
+            run(["git", "push", "origin", "main"])
+        release_commit = run(["git", "rev-parse", "HEAD"], capture=True).stdout.strip()
 
         for package, version in releases.items():
-            dispatch_release(package, version, watch=args.watch)
+            dispatch_release(
+                package,
+                version,
+                repository=repository,
+                release_commit=release_commit,
+                watch=args.watch,
+            )
 
     except (ReleaseError, KeyboardInterrupt) as error:
         if isinstance(error, KeyboardInterrupt):
