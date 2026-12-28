@@ -312,11 +312,54 @@ class QdrantIndexerTests(unittest.TestCase):
         self.assertEqual(1, deleted)
         self.assertEqual(["1", "3", "4"], sorted(str(point.id) for point in points))
 
-    def test_prune_with_no_document_ids_is_a_noop(self):
+    def test_document_id_pruning_without_source_scope_preserves_other_and_unattributed_points(self):
+        client = QdrantClient(":memory:")
+        client.create_collection("docs", vectors_config={"dense": VectorParams(size=2, distance=Distance.COSINE)})
+        seeded = [
+            (1, {"_index": {"run_id": "current", "source_document_id": "loaded"}}),
+            (2, {"_index": {"run_id": "old", "source_document_id": "loaded"}}),
+            (3, {"_index": {"run_id": "old", "source_document_id": "skipped"}}),
+            (4, {"_index": {"run_id": "old"}}),
+        ]
+        client.upsert(
+            "docs",
+            [
+                PointStruct(
+                    id=point_id,
+                    vector={"dense": [1.0, 1.0]},
+                    payload={"page_content": f"point {point_id}", "metadata": metadata},
+                )
+                for point_id, metadata in seeded
+            ],
+        )
         settings = IndexerSettings(_env_file=None, collection_name="docs", indexing_mode="dense")
-        indexer = QdrantIndexer(settings, client=QdrantClient(":memory:"), dense_embedding_model=FakeEmbeddings())
+        indexer = QdrantIndexer(settings, client=client, dense_embedding_model=FakeEmbeddings())
+
+        deleted = indexer.prune_stale("current", document_ids={"loaded"})
+        points, _ = client.scroll("docs", limit=10)
+
+        self.assertEqual(1, deleted)
+        self.assertEqual(["1", "3", "4"], sorted(str(point.id) for point in points))
+
+    def test_prune_with_no_document_ids_is_a_noop(self):
+        client = QdrantClient(":memory:")
+        client.create_collection("docs", vectors_config={"dense": VectorParams(size=2, distance=Distance.COSINE)})
+        client.upsert(
+            "docs",
+            [
+                PointStruct(
+                    id=1,
+                    vector={"dense": [1.0, 1.0]},
+                    payload={"page_content": "preserve me", "metadata": {"_index": {"run_id": "old"}}},
+                )
+            ],
+        )
+        settings = IndexerSettings(_env_file=None, collection_name="docs", indexing_mode="dense")
+        indexer = QdrantIndexer(settings, client=client, dense_embedding_model=FakeEmbeddings())
 
         self.assertEqual(0, indexer.prune_stale("current", document_ids=[]))
+        points, _ = client.scroll("docs", limit=10)
+        self.assertEqual(["1"], [str(point.id) for point in points])
 
     def test_prune_missing_collection_is_a_noop(self):
         settings = IndexerSettings(_env_file=None, collection_name="missing", indexing_mode="dense")

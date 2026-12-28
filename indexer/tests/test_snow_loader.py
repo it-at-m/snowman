@@ -324,6 +324,24 @@ class SnowLoaderTests(unittest.TestCase):
         self.assertIn("Fallback body", page_content)
 
     @patch("src.loaders.snow_loader.requests.Session")
+    def test_readable_fallback_field_keeps_snapshot_complete(self, session_class):
+        session = session_class.return_value
+        session.headers = {}
+        session.post.return_value = Response({"access_token": "token"})
+        session.get.side_effect = [
+            Response({"result": {"articles": [{"id": "kb_knowledge:fallback-id", "fields": {}}]}}),
+            Response({"result": {"sys_id": "fallback-id", "content": "<p> </p>", "text": "<p>Fallback body</p>"}}),
+            Response({"result": {"articles": []}}),
+        ]
+        loader = SnowLoader(self.settings())
+
+        documents = loader.load_documents()
+
+        self.assertEqual(["fallback-id"], [document.id for document in documents])
+        self.assertIn("Fallback body", documents[0].page_content)
+        self.assertTrue(loader.snapshot_complete)
+
+    @patch("src.loaders.snow_loader.requests.Session")
     def test_requires_access_token_in_oauth_response(self, session_class):
         session = session_class.return_value
         session.post.return_value = Response({})

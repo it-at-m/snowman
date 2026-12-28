@@ -124,6 +124,24 @@ class IndexingPipelineTests(unittest.TestCase):
         )
         self.assertIn("prun", logs.output[0].lower())
 
+    def test_incomplete_unscoped_source_passes_loaded_document_ids(self):
+        recorder = RecordingIndexer()
+
+        class IncompleteSource:
+            snapshot_complete = True
+
+            def load_documents(self):
+                yield Document(id="loaded", page_content="article")
+                self.snapshot_complete = False
+
+        source = IncompleteSource()
+
+        with self.assertLogs("src.indexer.pipeline", level="WARNING"):
+            result = IndexingPipeline(self.settings(), recorder).run(source)
+
+        self.assertEqual(1, result.source_documents)
+        self.assertEqual({"document_ids": {"loaded"}}, recorder.prune_scope)
+
     def test_all_skipped_documents_preserve_index_even_when_empty_snapshots_allowed(self):
         for allow_empty in (False, True):
             with self.subTest(allow_empty=allow_empty):
