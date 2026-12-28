@@ -18,6 +18,10 @@ on:
         description: Commit SHA that the release must publish
         required: true
 
+concurrency:
+  group: release-${{ inputs.app-path }}-${{ inputs.release-version }}
+  cancel-in-progress: false
+
 jobs:
   release-image:
     name: Release ${{ inputs.app-path }} image
@@ -51,38 +55,61 @@ jobs:
             exit 1
           fi
 
+      - name: Check for existing release
+        id: check-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if response="$(gh api --include --silent "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" 2>&1)"; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${RELEASE_TAG} already exists; skipping publication."
+          elif [[ "$response" =~ HTTP/[0-9.]+[[:space:]]404([[:space:]]|$) ]]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not determine whether release ${RELEASE_TAG} already exists."
+            exit 1
+          fi
+
       - name: Set up Python
+        if: steps.check-release.outputs.exists != 'true'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version-file: ".python-version"
 
       - name: Install uv
+        if: steps.check-release.outputs.exists != 'true'
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Install dependencies
+        if: steps.check-release.outputs.exists != 'true'
         run: uv sync --project ${{ inputs.app-path }} --locked
 
       - name: Ruff check
+        if: steps.check-release.outputs.exists != 'true'
         run: uv run --project ${{ inputs.app-path }} ruff check .
 
       - name: Ruff format check
+        if: steps.check-release.outputs.exists != 'true'
         run: uv run --project ${{ inputs.app-path }} ruff format --check .
 
       - name: Prepare Docker artifact
+        if: steps.check-release.outputs.exists != 'true'
         run: |
           mkdir -p build-context
           cp -a "${{ inputs.app-path }}" "build-context/${{ inputs.app-path }}"
 
       - name: Upload Docker artifact
+        if: steps.check-release.outputs.exists != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ inputs.app-path }}
           path: build-context
 
       - name: Build and push image
+        if: steps.check-release.outputs.exists != 'true'
         uses: it-at-m/lhm_actions/action-templates/actions/action-build-image@54b32c7d11363cad45838c9a3d8a8560b93f0e8c # v1.5.4
         with:
           path: ${{ inputs.app-path }}
@@ -102,6 +129,7 @@ jobs:
             org.opencontainers.image.version=${{ inputs.release-version }}
 
       - name: Create GitHub release
+        if: steps.check-release.outputs.exists != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

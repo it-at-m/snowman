@@ -187,6 +187,26 @@ class ReleaseHelperTests(unittest.TestCase):
         self.assertIn("release-commit:", workflow)
         self.assertIn('[[ "$GITHUB_SHA" != "$RELEASE_COMMIT" ]]', workflow)
 
+    def test_release_workflow_serializes_and_skips_existing_releases(self) -> None:
+        workflow_path = Path(__file__).resolve().parents[2] / ".github/workflows/release.yml"
+        workflow = workflow_path.read_text(encoding="utf-8")
+
+        self.assertIn("group: release-${{ inputs.app-path }}-${{ inputs.release-version }}", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
+
+        check_start = workflow.index("- name: Check for existing release")
+        build_start = workflow.index("- name: Build and push image")
+        self.assertLess(check_start, build_start)
+        check_step = workflow[check_start : workflow.index("- name:", check_start + 1)]
+        self.assertIn('gh api --include --silent "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}"', check_step)
+        self.assertIn("HTTP/[0-9.]+[[:space:]]404", check_step)
+
+        for step_name in ("Build and push image", "Create GitHub release"):
+            step_start = workflow.index(f"- name: {step_name}")
+            step_end = workflow.find("- name:", step_start + 1)
+            step = workflow[step_start : step_end if step_end >= 0 else None]
+            self.assertIn("if: steps.check-release.outputs.exists != 'true'", step)
+
 
 if __name__ == "__main__":
     unittest.main()
