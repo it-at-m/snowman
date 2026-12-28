@@ -86,7 +86,7 @@ class ReleaseHelperTests(unittest.TestCase):
     def test_watch_fails_when_dispatch_does_not_identify_a_run(self) -> None:
         dispatch = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         with patch.object(release, "run", return_value=dispatch) as run:
-            with self.assertRaisesRegex(release.ReleaseError, "could not identify"):
+            with self.assertRaisesRegex(release.ReleaseError, "Could not identify"):
                 release.dispatch_release(
                     "mcp",
                     "1.2.3",
@@ -98,7 +98,7 @@ class ReleaseHelperTests(unittest.TestCase):
         run.assert_called_once()
 
     def test_failed_command_without_captured_output_raises_release_error(self) -> None:
-        failure = subprocess.CalledProcessError(1, ["git", "push"], stdout=None, stderr=None)
+        failure = subprocess.CalledProcessError(1, ["git", "push"], output=None, stderr=None)
         with patch.object(release.subprocess, "run", side_effect=failure):
             with self.assertRaisesRegex(release.ReleaseError, "Command failed"):
                 release.run(["git", "push"])
