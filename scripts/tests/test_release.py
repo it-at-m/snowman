@@ -54,9 +54,18 @@ class ReleaseHelperTests(unittest.TestCase):
                     "run",
                     return_value=subprocess.CompletedProcess([], 0, stdout=remote_url, stderr=""),
                 ) as run:
-                    self.assertEqual("it-at-m/snowman", release.origin_repository())
+                    self.assertEqual("github.com/it-at-m/snowman", release.origin_repository())
 
                 run.assert_called_once_with(["git", "remote", "get-url", "origin"], capture=True)
+
+    def test_origin_repository_preserves_enterprise_host(self) -> None:
+        remote_url = "git@github.example.com:it-at-m/snowman.git"
+        with patch.object(
+            release,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, stdout=remote_url, stderr=""),
+        ):
+            self.assertEqual("github.example.com/it-at-m/snowman", release.origin_repository())
 
     def test_dispatch_uses_origin_repo_commit_and_watches_that_repo(self) -> None:
         dispatch = subprocess.CompletedProcess(
@@ -70,7 +79,7 @@ class ReleaseHelperTests(unittest.TestCase):
             release.dispatch_release(
                 "mcp",
                 "1.2.3",
-                repository="it-at-m/snowman",
+                repository="github.com/it-at-m/snowman",
                 release_commit="abc123",
                 watch=True,
             )
@@ -78,10 +87,10 @@ class ReleaseHelperTests(unittest.TestCase):
         dispatch_command = run.call_args_list[0].args[0]
         watch_command = run.call_args_list[1].args[0]
         self.assertIn("--repo", dispatch_command)
-        self.assertIn("it-at-m/snowman", dispatch_command)
+        self.assertIn("github.com/it-at-m/snowman", dispatch_command)
         self.assertIn("release-commit=abc123", dispatch_command)
         self.assertIn("--repo", watch_command)
-        self.assertIn("it-at-m/snowman", watch_command)
+        self.assertIn("github.com/it-at-m/snowman", watch_command)
 
     def test_watch_fails_when_dispatch_does_not_identify_a_run(self) -> None:
         dispatch = subprocess.CompletedProcess([], 0, stdout="", stderr="")

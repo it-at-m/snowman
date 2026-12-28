@@ -61,7 +61,7 @@ def origin_repository() -> str:
 
     owner, repository = parts
     if host.lower() in {"github.com", "www.github.com"}:
-        return f"{owner}/{repository}"
+        return f"github.com/{owner}/{repository}"
     return f"{host}/{owner}/{repository}"
 
 
