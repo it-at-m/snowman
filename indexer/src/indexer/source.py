@@ -5,8 +5,8 @@ from langchain_core.documents import Document
 
 
 class DocumentSource(Protocol):
-    """The only interface a source-specific adapter must implement."""
+    """Source adapter. Incomplete snapshots only prune stale chunks for yielded documents."""
 
     def load_documents(self) -> Iterable[Document]:
-        """Yield a complete authoritative snapshot of canonical documents."""
+        """Yield canonical documents, normally as a complete authoritative snapshot."""
         ...

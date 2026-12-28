@@ -98,6 +98,63 @@ class IndexingPipelineTests(unittest.TestCase):
         self.assertEqual(0, result.chunks_upserted)
         self.assertIsNotNone(recorder.pruned_run_id)
 
+    def test_incomplete_snapshot_prunes_loaded_documents_only(self):
+        recorder = RecordingIndexer()
+
+        class PartiallyReadableSource:
+            snapshot_complete = True
+            prune_scope = {"source_id": "snow-kb", "knowledge_base_ids": ["kb-one"]}
+
+            def load_documents(self):
+                yield Document(id="one", page_content="article")
+                self.snapshot_complete = False
+
+        source = PartiallyReadableSource()
+
+        with self.assertLogs("src.indexer.pipeline", level="WARNING") as logs:
+            result = IndexingPipeline(self.settings(), recorder).run(source)
+
+        self.assertEqual(1, result.source_documents)
+        self.assertTrue(recorder.batches)
+        self.assertEqual(3, result.stale_points_deleted)
+        self.assertIsNotNone(recorder.pruned_run_id)
+        self.assertEqual(
+            {"source_id": "snow-kb", "knowledge_base_ids": ["kb-one"], "document_ids": {"one"}},
+            recorder.prune_scope,
+        )
+        self.assertIn("prun", logs.output[0].lower())
+
+    def test_incomplete_unscoped_source_passes_loaded_document_ids(self):
+        recorder = RecordingIndexer()
+
+        class IncompleteSource:
+            snapshot_complete = True
+
+            def load_documents(self):
+                yield Document(id="loaded", page_content="article")
+                self.snapshot_complete = False
+
+        source = IncompleteSource()
+
+        with self.assertLogs("src.indexer.pipeline", level="WARNING"):
+            result = IndexingPipeline(self.settings(), recorder).run(source)
+
+        self.assertEqual(1, result.source_documents)
+        self.assertEqual({"document_ids": {"loaded"}}, recorder.prune_scope)
+
+    def test_all_skipped_documents_preserve_index_even_when_empty_snapshots_allowed(self):
+        for allow_empty in (False, True):
+            with self.subTest(allow_empty=allow_empty):
+                recorder = RecordingIndexer()
+                source = StaticSource([])
+                source.snapshot_complete = False
+
+                result = IndexingPipeline(self.settings(allow_empty_snapshot=allow_empty), recorder).run(source)
+
+                self.assertEqual(0, result.source_documents)
+                self.assertEqual(0, result.stale_points_deleted)
+                self.assertIsNone(recorder.pruned_run_id)
+
     def test_upload_failure_never_prunes(self):
         recorder = RecordingIndexer(fail=True)
         source = StaticSource([Document(id="one", page_content="alpha beta gamma")])

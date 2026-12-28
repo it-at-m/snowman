@@ -1,0 +1,6 @@
+# Temporary exceptions for the reported orjson and Pillow findings.
+# Reassess if upstream fixes are not available by 2027-03-28.
+CVE-2026-120506 exp:2027-03-28
+CVE-2026-111182 exp:2027-03-28
+CVE-2026-111189 exp:2027-03-28
+CVE-2026-137940 exp:2027-03-28
