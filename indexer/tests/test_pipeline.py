@@ -98,11 +98,12 @@ class IndexingPipelineTests(unittest.TestCase):
         self.assertEqual(0, result.chunks_upserted)
         self.assertIsNotNone(recorder.pruned_run_id)
 
-    def test_skipped_source_documents_are_indexed_without_pruning(self):
+    def test_incomplete_snapshot_prunes_loaded_documents_only(self):
         recorder = RecordingIndexer()
 
         class PartiallyReadableSource:
             snapshot_complete = True
+            prune_scope = {"source_id": "snow-kb", "knowledge_base_ids": ["kb-one"]}
 
             def load_documents(self):
                 yield Document(id="one", page_content="article")
@@ -115,8 +116,12 @@ class IndexingPipelineTests(unittest.TestCase):
 
         self.assertEqual(1, result.source_documents)
         self.assertTrue(recorder.batches)
-        self.assertEqual(0, result.stale_points_deleted)
-        self.assertIsNone(recorder.pruned_run_id)
+        self.assertEqual(3, result.stale_points_deleted)
+        self.assertIsNotNone(recorder.pruned_run_id)
+        self.assertEqual(
+            {"source_id": "snow-kb", "knowledge_base_ids": ["kb-one"], "document_ids": {"one"}},
+            recorder.prune_scope,
+        )
         self.assertIn("prun", logs.output[0].lower())
 
     def test_all_skipped_documents_preserve_index_even_when_empty_snapshots_allowed(self):

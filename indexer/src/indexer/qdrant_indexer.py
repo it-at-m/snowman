@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -176,24 +176,34 @@ class QdrantIndexer:
         *,
         source_id: str | None = None,
         knowledge_base_ids: Sequence[str] | None = None,
+        document_ids: Collection[str] | None = None,
     ) -> int:
-        """Delete points not written by the completed snapshot run."""
+        """Delete stale points, optionally limited to successfully loaded source documents."""
+        if document_ids is not None and not document_ids:
+            return 0
+
         client = self._qdrant_client()
         collection = self.config.collection_name
         if not client.collection_exists(collection):
             return 0
 
         run_condition = FieldCondition(key="metadata._index.run_id", match=MatchValue(value=run_id))
+        must_conditions = []
         if source_id:
-            must_conditions = [FieldCondition(key="metadata.source_id", match=MatchValue(value=source_id))]
+            must_conditions.append(FieldCondition(key="metadata.source_id", match=MatchValue(value=source_id)))
             if knowledge_base_ids:
                 knowledge_base_match = (
                     MatchValue(value=knowledge_base_ids[0]) if len(knowledge_base_ids) == 1 else MatchAny(any=list(knowledge_base_ids))
                 )
                 must_conditions.append(FieldCondition(key="metadata.knowledge_base_id", match=knowledge_base_match))
-            stale_filter = Filter(must=must_conditions, must_not=[run_condition])
-        else:
-            stale_filter = Filter(must_not=[run_condition])
+        if document_ids is not None:
+            must_conditions.append(
+                FieldCondition(
+                    key="metadata._index.source_document_id",
+                    match=MatchAny(any=list(document_ids)),
+                )
+            )
+        stale_filter = Filter(must=must_conditions or None, must_not=[run_condition])
         stale_count = client.count(collection_name=collection, count_filter=stale_filter, exact=True).count
         if stale_count:
             client.delete(collection_name=collection, points_selector=stale_filter, wait=True)

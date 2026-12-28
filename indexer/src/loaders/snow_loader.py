@@ -100,6 +100,17 @@ class SnowLoader:
         return ""
 
     @classmethod
+    def _article_page_content(cls, detail: dict) -> str:
+        for field in ("content", "text", "article_body"):
+            content = cls._content_as_text(detail.get(field))
+            if not content.strip():
+                continue
+            page_content = markdownify(content, heading_style="ATX")
+            if page_content.strip():
+                return page_content
+        return ""
+
+    @classmethod
     def _article_scope(cls, fields: dict) -> str:
         description = str(cls._field(fields, "meta_description") or "").lower()
         is_admin = "fachadministrator" in description
@@ -195,8 +206,7 @@ class SnowLoader:
                     sys_id = detail.get("sys_id") or article["id"].split(":", 1)[-1]
                     number = detail.get("number") or article.get("number")
                     title = detail.get("short_description") or article.get("title")
-                    content = self._article_content(detail)
-                    page_content = markdownify(content, heading_style="ATX")
+                    page_content = self._article_page_content(detail)
                     if not page_content.strip():
                         link = article.get("link") or ""
                         article_url = urljoin(self._portal_url or "", link) if link else ""

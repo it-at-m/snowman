@@ -123,9 +123,12 @@ class IndexingPipeline:
         if batch:
             chunk_count += len(self.indexer.upsert_documents(batch))
 
+        prune_scope = getattr(source, "prune_scope", None) or {}
         if snapshot_complete:
-            prune_scope = getattr(source, "prune_scope", None)
-            deleted_count = self.indexer.prune_stale(run_id, **prune_scope) if prune_scope else self.indexer.prune_stale(run_id)
+            deleted_count = self.indexer.prune_stale(run_id, **prune_scope)
+        elif seen_document_ids:
+            logger.warning("Pruning stale points only for successfully loaded documents because the source snapshot is incomplete")
+            deleted_count = self.indexer.prune_stale(run_id, document_ids=seen_document_ids, **prune_scope)
         else:
             logger.warning("Skipping stale-point pruning because the source snapshot is incomplete")
             deleted_count = 0

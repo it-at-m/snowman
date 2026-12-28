@@ -246,6 +246,7 @@ class SnowLoaderTests(unittest.TestCase):
                                 "link": "https://example.invalid/article/KB005",
                                 "fields": {},
                             },
+                            {"id": "kb_knowledge:fallback-id", "number": "KB006", "title": "Fallback", "fields": {}},
                             {"id": "kb_knowledge:text-id", "number": "KB004", "title": "Text", "fields": {}},
                         ]
                     }
@@ -253,6 +254,7 @@ class SnowLoaderTests(unittest.TestCase):
             ),
             Response({"result": {"sys_id": "empty-id", "number": "KB003", "content": [], "text": " ", "article_body": None}}),
             Response({"result": {"sys_id": "html-id", "content": "<p> </p>"}}),
+            Response({"result": {"sys_id": "fallback-id", "content": "<p> </p>", "text": "<p>Fallback body</p>"}}),
             Response({"result": {"sys_id": "text-id", "number": "KB004", "content": "", "text": "<p>Text body</p>"}}),
             Response({"result": {"articles": []}}),
         ]
@@ -261,7 +263,8 @@ class SnowLoaderTests(unittest.TestCase):
         with self.assertLogs("src.loaders.snow_loader", level="WARNING") as logs:
             documents = loader.load_documents()
 
-        self.assertEqual(["text-id"], [document.id for document in documents])
+        self.assertEqual(["fallback-id", "text-id"], [document.id for document in documents])
+        self.assertIn("Fallback body", documents[0].page_content)
         self.assertFalse(loader.snapshot_complete)
         self.assertIn("empty-id", logs.output[0])
         self.assertIn("https://portal.example.invalid/article/KB003", logs.output[0])
@@ -314,6 +317,11 @@ class SnowLoaderTests(unittest.TestCase):
         self.assertEqual("<p>Content</p>", SnowLoader._article_content({"content": "<p>Content</p>", "text": "<p>Text</p>"}))
         self.assertEqual("<p>Text</p>", SnowLoader._article_content({"content": " ", "text": "<p>Text</p>"}))
         self.assertEqual("<p>Body</p>", SnowLoader._article_content({"content": [], "article_body": "<p>Body</p>"}))
+
+    def test_tries_fallback_fields_after_markdown_conversion(self):
+        page_content = SnowLoader._article_page_content({"content": "<p> </p>", "text": "<p>Fallback body</p>"})
+
+        self.assertIn("Fallback body", page_content)
 
     @patch("src.loaders.snow_loader.requests.Session")
     def test_requires_access_token_in_oauth_response(self, session_class):
