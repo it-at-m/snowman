@@ -68,6 +68,16 @@ Run pre-commit manually:
 uv run pre-commit run --all-files
 ```
 
+## Releases
+
+Create an indexer or MCP image release interactively:
+
+```bash
+uv run scripts/release.py
+```
+
+The script offers major, minor, patch, or both-package releases. It updates each selected project's `pyproject.toml` and `uv.lock`, pushes a release commit to `main`, and dispatches the existing GitHub Actions release workflow. It requires `gh` authentication and a clean, up-to-date `main` branch. Add `--watch` to wait for the workflow(s) to finish. Releases publish versioned images and the `latest` image tag for stable semver releases.
+
 Run Ruff linting:
 
 ```bash

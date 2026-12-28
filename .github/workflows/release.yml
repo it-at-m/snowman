@@ -35,7 +35,7 @@ jobs:
 
       - name: Validate release version
         run: |
-          if [[ ! "${{ inputs.release-version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "${{ inputs.release-version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo "release-version must be a semantic version like 1.2.3"
             exit 1
           fi
@@ -81,7 +81,8 @@ jobs:
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
           image-tags: |
-            type=semver,pattern={{version}},value=${{ inputs.release-version }}
+            type=raw,value=${{ inputs.release-version }}
+            type=raw,value=latest,enable=${{ !contains(inputs.release-version, '-') }}
             type=sha,prefix=sha-,format=long
 
           image-labels: |
@@ -93,9 +94,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          RELEASE_ARGS=()
+          if [[ "${RELEASE_VERSION}" == *-* ]]; then
+            RELEASE_ARGS+=(--prerelease)
+          fi
+
           gh release create "${RELEASE_TAG}" \
             --target "${GITHUB_SHA}" \
             --title "${IMAGE_NAME} ${RELEASE_VERSION}" \
             --notes "Version tag: docker pull ghcr.io/${GITHUB_REPOSITORY}/${IMAGE_NAME}:${RELEASE_VERSION}
                      SHA tag: docker pull ghcr.io/${GITHUB_REPOSITORY}/${IMAGE_NAME}:sha-${GITHUB_SHA}" \
+            "${RELEASE_ARGS[@]}" \
             --generate-notes
