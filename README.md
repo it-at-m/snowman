@@ -68,6 +68,18 @@ Run pre-commit manually:
 uv run pre-commit run --all-files
 ```
 
+## Releases
+
+To release a package when merging a pull request into `main`, check the package and exactly one bump type in the PR's **Release** section. On the resulting push to `main`, the release workflow finds the PR associated with that commit, calculates the next version from the package's latest stable Git tag, builds the image from the pushed commit, and creates the GitHub release and tag. Stable releases also update the image's `latest` tag. Direct pushes without an associated merged PR and PRs with unchecked release boxes do not trigger a release.
+
+Releases for the same package are serialized; MCP and indexer releases can run independently. GitHub Actions keeps at most one pending job per concurrency group, so a later same-package release may replace an earlier pending run. Check workflow runs after busy merge periods. To recover a canceled release with manual dispatch, verify that the current selected `main` commit is the intended code and explicitly choose a `release-version` based on the package's latest stable tag and intended bump. Manual dispatch does not reproduce the canceled run's commit. The workflow does not push commits to `main` or change `pyproject.toml` or `uv.lock`; release tags and image versions are independent of those project metadata versions.
+
+If a release fails, inspect the `release` workflow run before using **Re-run jobs**. An older run may use an older workflow and planner; do not rerun it if a newer release has already been published. If the workflow reports a tag without a GitHub release, it will not recover that partial release automatically:
+
+1. Inspect the failed run and verify that the existing package tag points to the intended commit. Check that the version and SHA image tags exist and point to the intended image; for a stable release, also check `latest`.
+2. If the tag and images are correct, create a GitHub release for the existing tag, with the appropriate title, notes, and prerelease status. Do not create or move the tag.
+3. If the tag or images are missing or incorrect, stop and coordinate manual recovery with a maintainer; do not blindly delete or move tags or republish an older image as `latest`.
+
 Run Ruff linting:
 
 ```bash

@@ -7,6 +7,24 @@ on:
       - "main"
 
 jobs:
+  release-helper:
+    name: Test release helper
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: it-at-m/lhm_actions/action-templates/actions/action-checkout@54b32c7d11363cad45838c9a3d8a8560b93f0e8c # v1.5.4
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Run release helper tests
+        run: python -m unittest discover -s scripts/tests -v
+
   tests:
     name: Test ${{ matrix.project }}
     runs-on: ubuntu-24.04
