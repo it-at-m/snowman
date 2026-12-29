@@ -1,7 +1,10 @@
-# Workflow to release the Python application images
+# Publish package images and GitHub releases from merged PR release selections.
 name: release
 
 on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       app-path:
@@ -18,35 +21,119 @@ on:
         description: Commit SHA that the release must publish
         required: true
 
-concurrency:
-  group: release-${{ inputs.app-path }}-${{ inputs.release-version }}
-  cancel-in-progress: false
-
 jobs:
-  release-image:
-    name: Release ${{ inputs.app-path }} image
+  plan:
+    name: Plan release(s)
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      releases: ${{ steps.release-plan.outputs.releases }}
+      matrix: ${{ steps.release-plan.outputs.matrix }}
+      has_releases: ${{ steps.release-plan.outputs.has_releases }}
 
+    steps:
+      - name: Checkout trusted release planner
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Plan release(s)
+        id: release-plan
+        env:
+          RELEASE_PACKAGE: ${{ inputs.app-path }}
+          RELEASE_VERSION: ${{ inputs.release-version }}
+          RELEASE_COMMIT: ${{ inputs.release-commit }}
+        run: |
+          set -euo pipefail
+          releases="$(python scripts/release.py plan)"
+          echo "releases=${releases}" >> "$GITHUB_OUTPUT"
+
+          if [[ "$releases" == "[]" ]]; then
+            echo 'has_releases=false' >> "$GITHUB_OUTPUT"
+            # Keep the matrix valid; the publish job is skipped when empty.
+            echo 'matrix=[{"package":"none","release_type":"","version":"","commit":"0000000000000000000000000000000000000000"}]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'has_releases=true' >> "$GITHUB_OUTPUT"
+            echo "matrix=${releases}" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    name: Publish ${{ matrix.release.package }} ${{ matrix.release.version }}
+    needs: plan
+    if: ${{ needs.plan.outputs.has_releases == 'true' }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       packages: write
+    concurrency:
+      group: release-${{ matrix.release.package }}
+      queue: max
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        release: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     env:
-      IMAGE_NAME: snow-search-${{ inputs.app-path }}
-      RELEASE_VERSION: ${{ inputs.release-version }}
-      RELEASE_COMMIT: ${{ inputs.release-commit }}
-      RELEASE_TAG: ${{ inputs.app-path }}-${{ inputs.release-version }}
+      APP_PATH: ${{ matrix.release.package }}
+      IMAGE_NAME: snow-search-${{ matrix.release.package }}
+      RELEASE_COMMIT: ${{ matrix.release.commit }}
+      RELEASE_TYPE: ${{ matrix.release.release_type }}
+      REQUESTED_VERSION: ${{ matrix.release.version }}
 
     steps:
-      - name: Checkout
-        uses: it-at-m/lhm_actions/action-templates/actions/action-checkout@54b32c7d11363cad45838c9a3d8a8560b93f0e8c # v1.5.4
+      - name: Checkout release commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ matrix.release.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout trusted release planner
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          path: planner
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version-file: ".python-version"
 
       - name: Verify release commit
         run: |
-          if [[ "$GITHUB_SHA" != "$RELEASE_COMMIT" ]]; then
-            echo "::error::main moved after the release commit was pushed; refusing to publish a different commit."
+          actual_commit="$(git rev-parse HEAD)"
+          if [[ "$actual_commit" != "$RELEASE_COMMIT" ]]; then
+            echo "::error::Checkout did not resolve to the requested release commit."
             exit 1
           fi
+
+          if ! git merge-base --is-ancestor "$RELEASE_COMMIT" origin/main; then
+            echo "::error::The requested release commit is not on main."
+            exit 1
+          fi
+
+      - name: Resolve release version
+        id: release-version
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_VERSION" ]]; then
+            version="$REQUESTED_VERSION"
+          else
+            version="$(python planner/scripts/release.py version --package "$APP_PATH" --release-type "$RELEASE_TYPE" --commit "$RELEASE_COMMIT")"
+          fi
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$APP_PATH-$version" >> "$GITHUB_ENV"
 
       - name: Validate release version
         run: |
@@ -55,26 +142,38 @@ jobs:
             exit 1
           fi
 
-      - name: Check for existing release
+      - name: Check existing tag and release
         id: check-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if tag_commit="$(git rev-parse --verify "${RELEASE_TAG}^{commit}" 2>/dev/null)"; then
+            if [[ "$tag_commit" != "$RELEASE_COMMIT" ]]; then
+              echo "::error::Tag ${RELEASE_TAG} already points to a different commit."
+              exit 1
+            fi
+            tag_exists=true
+          else
+            tag_exists=false
+          fi
+
           if response="$(gh api --include --silent "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" 2>&1)"; then
+            if [[ "$tag_exists" != true ]]; then
+              echo "::error::Release ${RELEASE_TAG} exists but its Git tag is missing."
+              exit 1
+            fi
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Release ${RELEASE_TAG} already exists; skipping publication."
+            echo "Release ${RELEASE_TAG} already exists for the requested commit; skipping publication."
           elif [[ "$response" =~ HTTP/[0-9.]+[[:space:]]404([[:space:]]|$) ]]; then
+            if [[ "$tag_exists" == true ]]; then
+              echo "::error::Tag ${RELEASE_TAG} exists without a GitHub release; recover this partial release manually."
+              exit 1
+            fi
             echo "exists=false" >> "$GITHUB_OUTPUT"
           else
             echo "::error::Could not determine whether release ${RELEASE_TAG} already exists."
             exit 1
           fi
-
-      - name: Set up Python
-        if: steps.check-release.outputs.exists != 'true'
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version-file: ".python-version"
 
       - name: Install uv
         if: steps.check-release.outputs.exists != 'true'
@@ -85,48 +184,48 @@ jobs:
 
       - name: Install dependencies
         if: steps.check-release.outputs.exists != 'true'
-        run: uv sync --project ${{ inputs.app-path }} --locked
+        run: uv sync --project "$APP_PATH" --locked
 
       - name: Ruff check
         if: steps.check-release.outputs.exists != 'true'
-        run: uv run --project ${{ inputs.app-path }} ruff check .
+        run: uv run --project "$APP_PATH" ruff check .
 
       - name: Ruff format check
         if: steps.check-release.outputs.exists != 'true'
-        run: uv run --project ${{ inputs.app-path }} ruff format --check .
+        run: uv run --project "$APP_PATH" ruff format --check .
 
       - name: Prepare Docker artifact
         if: steps.check-release.outputs.exists != 'true'
         run: |
           mkdir -p build-context
-          cp -a "${{ inputs.app-path }}" "build-context/${{ inputs.app-path }}"
+          cp -a "$APP_PATH" "build-context/$APP_PATH"
 
       - name: Upload Docker artifact
         if: steps.check-release.outputs.exists != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: ${{ inputs.app-path }}
+          name: ${{ matrix.release.package }}
           path: build-context
 
       - name: Build and push image
         if: steps.check-release.outputs.exists != 'true'
         uses: it-at-m/lhm_actions/action-templates/actions/action-build-image@54b32c7d11363cad45838c9a3d8a8560b93f0e8c # v1.5.4
         with:
-          path: ${{ inputs.app-path }}
+          path: ${{ matrix.release.package }}
           image-name: ${{ env.IMAGE_NAME }}
-          artifact-name: ${{ inputs.app-path }}
+          artifact-name: ${{ matrix.release.package }}
           registry: ghcr.io
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
           image-tags: |
-            type=raw,value=${{ inputs.release-version }}
-            type=raw,value=latest,enable=${{ !contains(inputs.release-version, '-') }}
-            type=sha,prefix=sha-,format=long
+            type=raw,value=${{ matrix.release.version }}
+            type=raw,value=latest,enable=${{ !contains(matrix.release.version, '-') }}
+            type=raw,value=sha-${{ matrix.release.commit }}
 
           image-labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ inputs.release-version }}
+            org.opencontainers.image.revision=${{ matrix.release.commit }}
+            org.opencontainers.image.version=${{ matrix.release.version }}
 
       - name: Create GitHub release
         if: steps.check-release.outputs.exists != 'true'
@@ -139,9 +238,9 @@ jobs:
           fi
 
           gh release create "${RELEASE_TAG}" \
-            --target "${GITHUB_SHA}" \
+            --target "${RELEASE_COMMIT}" \
             --title "${IMAGE_NAME} ${RELEASE_VERSION}" \
             --notes "Version tag: docker pull ghcr.io/${GITHUB_REPOSITORY}/${IMAGE_NAME}:${RELEASE_VERSION}
-                     SHA tag: docker pull ghcr.io/${GITHUB_REPOSITORY}/${IMAGE_NAME}:sha-${GITHUB_SHA}" \
+                     SHA tag: docker pull ghcr.io/${GITHUB_REPOSITORY}/${IMAGE_NAME}:sha-${RELEASE_COMMIT}" \
             "${RELEASE_ARGS[@]}" \
             --generate-notes

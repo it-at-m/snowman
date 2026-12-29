@@ -70,13 +70,9 @@ uv run pre-commit run --all-files
 
 ## Releases
 
-Create an indexer or MCP image release interactively:
+To release a package when merging a pull request into `main`, check the package and exactly one bump type in the PR's **Release** section. The release workflow calculates the next version from that package's latest stable Git tag, builds the image from the PR's merge commit, and creates the GitHub release and tag. Stable releases also update the image's `latest` tag. Leave the package checkboxes unchecked for changes that should not trigger a release.
 
-```bash
-uv run scripts/release.py
-```
-
-The script offers major, minor, patch, or both-package releases. It updates each selected project's `pyproject.toml` and `uv.lock`, pushes a release commit to `main`, and dispatches the existing GitHub Actions release workflow. It requires `gh` authentication and a clean, up-to-date `main` branch. Add `--watch` to wait for the workflow(s) to finish. Releases publish versioned images and the `latest` image tag for stable semver releases.
+The release workflow processes requests serially, including requests that select both packages. It does not push commits to `main` or change `pyproject.toml` or `uv.lock`; release tags and image versions are independent of those project metadata versions. If an automatic release fails, inspect the `release` workflow run and use its **Re-run jobs** option when safe. The workflow also remains manually dispatchable from `main` for prereleases or recovery; manual dispatch requires the package, version, and exact current `main` commit.
 
 Run Ruff linting:
 

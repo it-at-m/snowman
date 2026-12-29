@@ -1,107 +1,133 @@
-"""Bump package versions and dispatch the GitHub Actions release workflow."""
+"""Plan releases from a merged pull request or a manual workflow dispatch."""
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import re
-import shutil
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = ("indexer", "mcp")
-STABLE_VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+PACKAGES = ("mcp", "indexer")
+STABLE_VERSION = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)$")
 RELEASE_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:a|alpha|b|beta|c|pre|preview|rc|dev)[.-]?[0-9]+)?$")
+COMMIT_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", re.IGNORECASE)
+RELEASE_HEADING = re.compile(r"^##[ \t]+release[ \t]*$", re.IGNORECASE)
+NEXT_SECTION = re.compile(r"^##[ \t]+")
+TASK = re.compile(r"^(?P<indent>[ \t]*)[-*][ \t]+\[(?P<checked>[ xX])\][ \t]+(?P<label>[A-Za-z][A-Za-z0-9_-]*)[ \t]*$")
 
 
 class ReleaseError(RuntimeError):
-    """An expected precondition or release command failed."""
+    """An invalid release request or a failed release-planning command."""
 
 
-def run(command: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[str]:
-    try:
-        return subprocess.run(
-            command,
-            cwd=ROOT,
-            check=True,
-            text=True,
-            capture_output=capture,
-        )
-    except FileNotFoundError as error:
-        raise ReleaseError(f"Required command not found: {command[0]}") from error
-    except subprocess.CalledProcessError as error:
-        details = (error.stderr or error.stdout or "").strip()
-        message = f"Command failed ({error.returncode}): {' '.join(command)}"
-        if details:
-            message += f"\n{details}"
-        raise ReleaseError(message) from error
+def parse_release_section(body: str) -> dict[str, str]:
+    """Return package-to-bump selections from the PR's Release section.
+
+    A missing section means no release was requested. If a section is present,
+    selections must use the documented nested package/type checkbox structure.
+    """
+    lines = body.splitlines()
+    headings = [index for index, line in enumerate(lines) if RELEASE_HEADING.fullmatch(line)]
+    if not headings:
+        return {}
+    if len(headings) > 1:
+        raise ReleaseError("The PR description must contain only one '## Release' section.")
+
+    start = headings[0] + 1
+    end = next((index for index in range(start, len(lines)) if NEXT_SECTION.match(lines[index])), len(lines))
+    selections: dict[str, str] = {}
+    seen_packages: set[str] = set()
+    current_package: str | None = None
+    package_checked = False
+    package_indent = -1
+    checked_types: list[str] = []
+    found_package = False
+
+    def finish_package() -> None:
+        if current_package is None:
+            return
+        if package_checked:
+            if len(checked_types) != 1:
+                raise ReleaseError(f"Select exactly one of major, minor, or patch under '{current_package}'.")
+            selections[current_package] = checked_types[0]
+        elif checked_types:
+            raise ReleaseError(f"Check '{current_package}' to opt in to its release.")
+
+    for line in lines[start:end]:
+        task = TASK.fullmatch(line)
+        if task is None:
+            if re.match(r"^[ \t]*[-*][ \t]+\[[ xX]\]", line):
+                raise ReleaseError(f"Malformed checkbox in the Release section: {line.strip()}")
+            continue
+        label = task.group("label").lower()
+        checked = task.group("checked").lower() == "x"
+        indent = len(task.group("indent").expandtabs(4))
+
+        if label in PACKAGES:
+            finish_package()
+            found_package = True
+            if indent != 0:
+                raise ReleaseError(f"Package checkbox '{label}' must not be indented.")
+            if label in seen_packages:
+                raise ReleaseError(f"Package '{label}' appears more than once in the Release section.")
+            seen_packages.add(label)
+            current_package = label
+            package_checked = checked
+            package_indent = indent
+            checked_types = []
+        elif label in {"major", "minor", "patch"}:
+            if current_package is None or indent <= package_indent:
+                raise ReleaseError(f"Bump checkbox '{label}' must be nested under a package checkbox.")
+            if checked:
+                checked_types.append(label)
+        else:
+            raise ReleaseError(f"Unknown checkbox '{label}' in the Release section.")
+
+    finish_package()
+    if not found_package:
+        raise ReleaseError("The Release section must contain mcp and/or indexer package checkboxes.")
+    return selections
 
 
-def origin_repository() -> str:
-    remote_url = run(
-        ["git", "remote", "get-url", "origin"],
-        capture=True,
-    ).stdout.strip()
-    if "://" in remote_url:
-        parsed_url = urlsplit(remote_url)
-        host = parsed_url.hostname
-        path = parsed_url.path
-    else:
-        scp_remote = re.fullmatch(r"(?:[^@/:]+@)?([^:]+):(.+)", remote_url)
-        if scp_remote is None:
-            raise ReleaseError("Could not determine the GitHub repository from origin.")
-        host, path = scp_remote.groups()
+def latest_tag_version(package: str, tags: list[str] | None = None) -> str:
+    """Return the highest stable X.Y.Z tag for a package."""
+    if package not in PACKAGES:
+        raise ReleaseError(f"Unknown package: {package}")
+    if tags is None:
+        try:
+            result = subprocess.run(
+                ["git", "tag", "--list", f"{package}-*"],
+                cwd=ROOT,
+                check=True,
+                text=True,
+                capture_output=True,
+            )
+        except (FileNotFoundError, subprocess.CalledProcessError) as error:
+            raise ReleaseError(f"Could not list {package} release tags.") from error
+        tags = result.stdout.splitlines()
 
-    parts = path.strip("/").removesuffix(".git").split("/")
-    if not host or len(parts) != 2 or not all(parts):
-        raise ReleaseError("Could not determine the GitHub repository from origin.")
-
-    owner, repository = parts
-    if host.lower() in {"github.com", "www.github.com"}:
-        return f"github.com/{owner}/{repository}"
-    return f"{host}/{owner}/{repository}"
-
-
-def check_preconditions() -> str:
-    for command in ("git", "gh", "uv"):
-        if shutil.which(command) is None:
-            raise ReleaseError(f"Required command not found on PATH: {command}")
-
-    repository = origin_repository()
-    run(["gh", "auth", "status"])
-
-    branch = run(["git", "branch", "--show-current"], capture=True).stdout.strip()
-    if branch != "main":
-        raise ReleaseError(f"Release from main only (current branch: {branch or 'detached HEAD'}).")
-
-    if run(["git", "status", "--porcelain"], capture=True).stdout.strip():
-        raise ReleaseError("Working tree must be clean before starting a release.")
-
-    run(["git", "fetch", "origin", "--tags"])
-    local = run(["git", "rev-parse", "HEAD"], capture=True).stdout.strip()
-    remote = run(["git", "rev-parse", "origin/main"], capture=True).stdout.strip()
-    if local != remote:
-        raise ReleaseError("main must match origin/main. Pull or push your changes, then retry.")
-    return repository
-
-
-def latest_tag_version(package: str) -> str:
-    tags = run(["git", "tag", "--list", f"{package}-*"], capture=True).stdout.splitlines()
     versions: list[tuple[tuple[int, int, int], str]] = []
+    prefix = f"{package}-"
     for tag in tags:
-        match = STABLE_VERSION.fullmatch(tag.removeprefix(f"{package}-"))
+        if not tag.startswith(prefix):
+            continue
+        match = STABLE_VERSION.fullmatch(tag.removeprefix(prefix))
         if match:
-            numbers = tuple(map(int, match.groups()))
-            versions.append((numbers, ".".join(map(str, numbers))))
+            parts = tuple(map(int, match.groups()))
+            versions.append((parts, ".".join(map(str, parts))))
     if not versions:
         raise ReleaseError(f"No stable {package}-X.Y.Z release tag was found.")
     return max(versions)[1]
 
 
 def bumped_version(version: str, release_type: str) -> str:
+    if release_type not in {"major", "minor", "patch"}:
+        raise ReleaseError(f"Unknown release type: {release_type}")
     major, minor, patch = map(int, version.split("."))
     if release_type == "major":
         return f"{major + 1}.0.0"
@@ -110,182 +136,135 @@ def bumped_version(version: str, release_type: str) -> str:
     return f"{major}.{minor}.{patch + 1}"
 
 
-def project_version(package: str) -> str:
-    with (ROOT / package / "pyproject.toml").open("rb") as project_file:
-        return tomllib.load(project_file)["project"]["version"]
-
-
-def choose(prompt: str, choices: tuple[str, ...]) -> str:
-    while True:
-        print(prompt)
-        for number, choice in enumerate(choices, start=1):
-            print(f"  {number}) {choice}")
-        answer = input("> ").strip()
-        if answer.isdigit() and 1 <= int(answer) <= len(choices):
-            return choices[int(answer) - 1]
-        print("Choose one of the listed numbers.\n")
-
-
-def choose_version(package: str, current: str, proposed: str) -> str:
-    while True:
-        answer = input(f"{package}: {current} -> {proposed}. Enter to accept, a custom version, or 'q' to cancel: ").strip()
-        version = proposed if not answer else answer
-        if version.lower() == "q":
-            raise ReleaseError("Release cancelled.")
-        if not RELEASE_VERSION.fullmatch(version):
-            print("Enter a version like 1.2.3 or 1.2.3-rc.1.")
-            continue
-        current_base = tuple(map(int, current.split(".")))
-        candidate_base = tuple(map(int, version.split("-", maxsplit=1)[0].split(".")))
-        if candidate_base <= current_base:
-            print(f"Version must be greater than the latest stable version, {current}.")
-            continue
-        existing_tag = f"{package}-{version}"
-        tags = run(["git", "tag", "--list", existing_tag], capture=True).stdout.splitlines()
-        if tags:
-            print(f"Tag {existing_tag} already exists; choose another version.")
-            continue
-        return version
-
-
-def update_project_version(package: str, version: str) -> None:
-    project_file = ROOT / package / "pyproject.toml"
-    with project_file.open(encoding="utf-8", newline="") as project:
-        text = project.read()
-    project_section = re.search(r"(?ms)^\[project\]\s*\n(.*?)(?=^\[|\Z)", text)
-    if project_section is None:
-        raise ReleaseError(f"No [project] section found in {project_file}.")
-    updated_section, count = re.subn(
-        r'(?m)^version[ \t]*=[ \t]*"[^"]+"[ \t]*\r?$',
-        f'version = "{version}"',
-        project_section.group(1),
-        count=1,
-    )
-    if count != 1:
-        raise ReleaseError(f"No project version field found in {project_file}.")
-    text = text[: project_section.start(1)] + updated_section + text[project_section.end(1) :]
-    project_file.write_text(text, encoding="utf-8", newline="")
-
-
-def dispatch_release(
-    package: str,
-    version: str,
-    *,
-    repository: str,
-    release_commit: str,
-    watch: bool,
-) -> None:
-    result = run(
-        [
-            "gh",
-            "workflow",
-            "run",
-            "release.yml",
-            "--repo",
-            repository,
-            "--ref",
-            "main",
-            "-f",
-            f"app-path={package}",
-            "-f",
-            f"release-version={version}",
-            "-f",
-            f"release-commit={release_commit}",
-        ],
-        capture=True,
-    )
-    output = result.stdout.strip()
-    if output:
-        print(output)
-    run_id_match = re.search(r"/actions/runs/(\d+)", output)
-    if watch and run_id_match:
-        run(
-            [
-                "gh",
-                "run",
-                "watch",
-                run_id_match.group(1),
-                "--repo",
-                repository,
-                "--exit-status",
-            ]
-        )
-    elif watch:
-        raise ReleaseError(
-            f"Could not identify the dispatched workflow run; check it with: gh run list --repo {repository} --workflow release.yml"
-        )
-
-
-def prepare_versions(releases: dict[str, str]) -> None:
-    files = [ROOT / package / filename for package in releases for filename in ("pyproject.toml", "uv.lock")]
-    snapshots = {file_path: file_path.read_bytes() for file_path in files}
-    # Restore before re-raising any failure, including an interrupt during preparation.
+def stable_tag_for_commit(package: str, commit: str) -> str | None:
+    """Find the stable package tag for a commit, supporting safe release retries."""
+    if package not in PACKAGES:
+        raise ReleaseError(f"Unknown package: {package}")
     try:
-        for package, version in releases.items():
-            update_project_version(package, version)
-            run(["uv", "lock", "--project", package])
-    except BaseException:
-        for file_path, contents in snapshots.items():
-            file_path.write_bytes(contents)
-        raise
+        result = subprocess.run(
+            ["git", "tag", "--list", f"{package}-*"],
+            cwd=ROOT,
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        tags = result.stdout.splitlines()
+        prefix = f"{package}-"
+        versions: list[str] = []
+        for tag in tags:
+            version = tag.removeprefix(prefix)
+            if not tag.startswith(prefix) or not STABLE_VERSION.fullmatch(version):
+                continue
+            target = subprocess.run(
+                ["git", "rev-parse", "--verify", f"{tag}^{{commit}}"],
+                cwd=ROOT,
+                check=True,
+                text=True,
+                capture_output=True,
+            ).stdout.strip()
+            if target.lower() == commit.lower():
+                versions.append(version)
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        raise ReleaseError(f"Could not inspect {package} release tags.") from error
+
+    if len(versions) > 1:
+        raise ReleaseError(f"Multiple stable {package} tags point to commit {commit}; recover this release manually.")
+    return versions[0] if versions else None
+
+
+def next_release_version(package: str, release_type: str, commit: str) -> str:
+    """Reuse a tag for this commit on retry; otherwise bump the latest stable tag."""
+    existing = stable_tag_for_commit(package, commit)
+    if existing is not None:
+        return existing
+    return bumped_version(latest_tag_version(package), release_type)
+
+
+def _validate_commit(commit: Any) -> str:
+    if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
+        raise ReleaseError("The release commit must be a full Git commit SHA.")
+    return commit.lower()
+
+
+def create_release_plan(
+    event_name: str,
+    event: dict[str, Any],
+    *,
+    manual_package: str = "",
+    manual_version: str = "",
+    manual_commit: str = "",
+    workflow_ref: str = "",
+    workflow_sha: str = "",
+) -> list[dict[str, str]]:
+    """Create matrix entries for automatic merged-PR or manual releases."""
+    if event_name == "pull_request_target":
+        if event.get("action") != "closed":
+            return []
+        pull_request = event.get("pull_request") or {}
+        if pull_request.get("merged") is not True:
+            return []
+        if (pull_request.get("base") or {}).get("ref") != "main":
+            raise ReleaseError("Automatic releases are only supported for PRs merged into main.")
+
+        selections = parse_release_section(pull_request.get("body") or "")
+        if not selections:
+            return []
+        commit = _validate_commit(pull_request.get("merge_commit_sha"))
+        return [
+            {
+                "package": package,
+                "release_type": selections[package],
+                "commit": commit,
+            }
+            for package in PACKAGES
+            if package in selections
+        ]
+
+    if event_name == "workflow_dispatch":
+        if workflow_ref != "refs/heads/main":
+            raise ReleaseError("Manual releases must be dispatched from main.")
+        if manual_package not in PACKAGES:
+            raise ReleaseError(f"Unknown package: {manual_package}")
+        if not RELEASE_VERSION.fullmatch(manual_version):
+            raise ReleaseError("Release version must be a semantic version like 1.2.3 or 1.2.3-rc.1.")
+        commit = _validate_commit(manual_commit)
+        if commit.lower() != workflow_sha.lower():
+            raise ReleaseError("Manual release commit must match the selected main commit.")
+        return [{"package": manual_package, "version": manual_version, "commit": commit}]
+
+    raise ReleaseError(f"Unsupported release event: {event_name or '(empty)'}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--watch", action="store_true", help="wait for each release workflow to finish")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("plan", help="plan releases from the current GitHub event")
+    version_parser = subparsers.add_parser("version", help="calculate the next package version")
+    version_parser.add_argument("--package", choices=PACKAGES, required=True)
+    version_parser.add_argument("--release-type", choices=("major", "minor", "patch"), required=True)
+    version_parser.add_argument("--commit", required=True)
     args = parser.parse_args()
 
     try:
-        repository = check_preconditions()
-        selected = choose("Which package do you want to release?", ("indexer", "mcp", "both"))
-        packages = PACKAGES if selected == "both" else (selected,)
-        release_type = choose("Release type?", ("major", "minor", "patch"))
-
-        releases: dict[str, str] = {}
-        for package in packages:
-            current = latest_tag_version(package)
-            proposed = bumped_version(current, release_type)
-            print(f"{package} pyproject.toml currently says {project_version(package)}.")
-            releases[package] = choose_version(package, current, proposed)
-
-        print("\nRelease summary:")
-        for package, version in releases.items():
-            print(f"  {package}: {version}")
-        if input("Update versions, push, and create the release(s)? [y/N] ").strip().lower() not in {
-            "y",
-            "yes",
-        }:
-            print("Release cancelled.")
-            return 0
-
-        prepare_versions(releases)
-
-        changed_files = [f"{package}/{file}" for package in releases for file in ("pyproject.toml", "uv.lock")]
-        run(["git", "add", "--", *changed_files])
-        staged_files = run(
-            ["git", "diff", "--cached", "--name-only"],
-            capture=True,
-        ).stdout.strip()
-        if staged_files:
-            summary = " and ".join(f"{package} {version}" for package, version in releases.items())
-            run(["git", "commit", "-m", f"release: {summary}"])
-            run(["git", "push", "origin", "main"])
-        release_commit = run(["git", "rev-parse", "HEAD"], capture=True).stdout.strip()
-
-        for package, version in releases.items():
-            dispatch_release(
-                package,
-                version,
-                repository=repository,
-                release_commit=release_commit,
-                watch=args.watch,
-            )
-
-    except (ReleaseError, KeyboardInterrupt) as error:
-        if isinstance(error, KeyboardInterrupt):
-            print("\nRelease cancelled.", file=sys.stderr)
+        if args.command == "version":
+            commit = _validate_commit(args.commit)
+            print(next_release_version(args.package, args.release_type, commit))
         else:
-            print(f"Error: {error}", file=sys.stderr)
+            event_path = os.environ.get("GITHUB_EVENT_PATH", "")
+            with Path(event_path).open(encoding="utf-8") as event_file:
+                event = json.load(event_file)
+            releases = create_release_plan(
+                os.environ.get("GITHUB_EVENT_NAME", ""),
+                event,
+                manual_package=os.environ.get("RELEASE_PACKAGE", ""),
+                manual_version=os.environ.get("RELEASE_VERSION", ""),
+                manual_commit=os.environ.get("RELEASE_COMMIT", ""),
+                workflow_ref=os.environ.get("GITHUB_REF", ""),
+                workflow_sha=os.environ.get("GITHUB_SHA", ""),
+            )
+            print(json.dumps(releases, separators=(",", ":")))
+    except (OSError, json.JSONDecodeError, ReleaseError) as error:
+        print(f"Error: {error}", file=sys.stderr)
         return 1
     return 0
 
