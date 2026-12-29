@@ -1,4 +1,5 @@
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -63,6 +64,44 @@ class ReleasePlanningTests(unittest.TestCase):
         body = "## release\n- [x] MCP\n  - [x] Major\n## Notes\n- [x] indexer\n"
         self.assertEqual({"mcp": "major"}, release.parse_release_section(body))
 
+    def test_release_parser_ignores_fenced_and_commented_examples(self) -> None:
+        for example in (
+            "```markdown\n## Release\n- [x] mcp\n  - [x] patch\n```\n",
+            "~~~\n## Release\n- [x] mcp\n  - [x] patch\n~~~\n",
+            "````\n```\n## Release\n- [x] mcp\n  - [x] patch\n````\n",
+            "<!--\n## Release\n- [x] mcp\n  - [x] patch\n-->\n",
+        ):
+            with self.subTest(example=example):
+                self.assertEqual({}, release.parse_release_section(example))
+                self.assertEqual(
+                    {"indexer": "minor"},
+                    release.parse_release_section(example + "## Release\n- [x] indexer\n  - [x] minor\n"),
+                )
+
+    def test_release_parser_ignores_hidden_tasks_and_headings_inside_section(self) -> None:
+        body = """## Release
+<!--
+## Notes
+- [x] mcp
+  - [x] patch
+-->
+```html
+<!-- a comment inside a fence must not hide the rest of the PR
+## Notes
+- [x] mcp
+  - [x] patch
+```
+- [x] indexer
+  - [x] minor
+## Notes
+- [x] unrelated
+"""
+        self.assertEqual({"indexer": "minor"}, release.parse_release_section(body))
+
+    def test_inline_code_does_not_start_an_html_comment(self) -> None:
+        body = "## Summary\nAn example is `<!--`.\n<!-- real comment -->\n## Release\n- [x] mcp\n  - [x] patch\n"
+        self.assertEqual({"mcp": "patch"}, release.parse_release_section(body))
+
     def test_latest_tag_version_uses_highest_stable_semver(self) -> None:
         tags = [
             "mcp-0.9.9",
@@ -97,16 +136,74 @@ class ReleasePlanningTests(unittest.TestCase):
         commit = "b" * 40
         with (
             patch.object(release, "stable_tag_for_commit", return_value="1.2.3"),
-            patch.object(release, "latest_tag_version") as latest_tag_version,
+            patch.object(release, "_latest_stable_tag") as latest_stable_tag,
         ):
             self.assertEqual("1.2.3", release.next_release_version("mcp", "minor", commit))
-        latest_tag_version.assert_not_called()
+        latest_stable_tag.assert_not_called()
 
         with (
             patch.object(release, "stable_tag_for_commit", return_value=None),
-            patch.object(release, "latest_tag_version", return_value="1.2.3"),
+            patch.object(release, "_latest_stable_tag", return_value=("1.2.3", "mcp-1.2.3")),
+            patch.object(release.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
         ):
             self.assertEqual("1.3.0", release.next_release_version("mcp", "minor", commit))
+
+    def test_fresh_release_must_contain_latest_stable_tag_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-C", directory, *args], check=True, text=True, capture_output=True).stdout.strip()
+
+            def commit(message: str) -> str:
+                git(
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    message,
+                )
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            old = commit("old")
+            latest = commit("latest")
+            git(
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "tag.gpgSign=false",
+                "tag",
+                "-a",
+                "mcp-1.0.1",
+                latest,
+                "-m",
+                "release",
+            )
+            newer = commit("newer")
+            git("checkout", "--detach", old)
+            divergent = commit("divergent")
+
+            with patch.object(release, "ROOT", Path(directory)):
+                for stale in (old, divergent):
+                    with self.subTest(commit=stale), self.assertRaisesRegex(release.ReleaseError, "latest stable"):
+                        release.next_release_version("mcp", "patch", stale)
+                self.assertEqual("1.0.2", release.next_release_version("mcp", "patch", newer))
+                self.assertEqual("1.0.1", release.next_release_version("mcp", "patch", latest))
+                with self.assertRaisesRegex(release.ReleaseError, "Could not inspect"):
+                    release.next_release_version("mcp", "patch", "f" * 40)
+
+                git("tag", "mcp-1.0.0", old)
+                self.assertEqual("1.0.0", release.next_release_version("mcp", "patch", old))
+                # Compare with the actual tag name, even when its version has leading zeroes.
+                git("tag", "mcp-01.0.2", latest)
+                self.assertEqual("1.0.3", release.next_release_version("mcp", "patch", newer))
 
     def test_bump_versions_and_reject_unknown_type(self) -> None:
         self.assertEqual("2.0.0", release.bumped_version("1.9.9", "major"))
@@ -267,6 +364,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("contents: read", self.workflow)
         self.assertIn("contents: write", self.workflow)
         self.assertIn("packages: write", self.workflow)
+
+    def test_image_uses_resolved_version(self) -> None:
+        self.assertIn("type=raw,value=${{ env.RELEASE_VERSION }}", self.workflow)
+        self.assertIn("type=raw,value=latest,enable=${{ !contains(env.RELEASE_VERSION, '-') }}", self.workflow)
+        self.assertIn("org.opencontainers.image.version=${{ env.RELEASE_VERSION }}", self.workflow)
+        self.assertNotIn("type=raw,value=${{ matrix.release.version }}", self.workflow)
+
+    def test_artifacts_can_be_replaced_on_rerun(self) -> None:
+        upload = self.workflow.split("- name: Upload Docker artifact", 1)[1].split("- name:", 1)[0]
+        self.assertIn("overwrite: true", upload)
 
     def test_template_documents_nested_package_bump_checkboxes(self) -> None:
         template = (self.root / ".github/pull_request_template.md").read_text(encoding="utf-8")

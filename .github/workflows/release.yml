@@ -200,6 +200,7 @@ jobs:
         with:
           name: ${{ matrix.release.package }}
           path: build-context
+          overwrite: true
 
       - name: Build and push image
         if: steps.check-release.outputs.exists != 'true'
@@ -212,14 +213,14 @@ jobs:
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
           image-tags: |
-            type=raw,value=${{ matrix.release.version }}
-            type=raw,value=latest,enable=${{ !contains(matrix.release.version, '-') }}
+            type=raw,value=${{ env.RELEASE_VERSION }}
+            type=raw,value=latest,enable=${{ !contains(env.RELEASE_VERSION, '-') }}
             type=raw,value=sha-${{ matrix.release.commit }}
 
           image-labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ matrix.release.commit }}
-            org.opencontainers.image.version=${{ matrix.release.version }}
+            org.opencontainers.image.version=${{ env.RELEASE_VERSION }}
 
       - name: Create GitHub release
         if: steps.check-release.outputs.exists != 'true'

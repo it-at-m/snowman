@@ -19,10 +19,63 @@ COMMIT_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", re.IGNORECASE)
 RELEASE_HEADING = re.compile(r"^##[ \t]+release[ \t]*$", re.IGNORECASE)
 NEXT_SECTION = re.compile(r"^##[ \t]+")
 TASK = re.compile(r"^(?P<indent>[ \t]*)[-*][ \t]+\[(?P<checked>[ xX])\][ \t]+(?P<label>[A-Za-z][A-Za-z0-9_-]*)[ \t]*$")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+BACKTICKS = re.compile(r"`+")
 
 
 class ReleaseError(RuntimeError):
     """An invalid release request or a failed release-planning command."""
+
+
+def _comment_start(line: str) -> int:
+    """Find an HTML comment outside matched inline-code spans."""
+    position = 0
+    while (comment := line.find("<!--", position)) >= 0:
+        opening = BACKTICKS.search(line, position, comment)
+        if opening is None:
+            return comment
+        closing = next(
+            (match for match in BACKTICKS.finditer(line, opening.end()) if match.group() == opening.group()),
+            None,
+        )
+        position = closing.end() if closing else opening.end()
+    return -1
+
+
+def visible_release_lines(body: str) -> list[str]:
+    """Exclude fenced examples and HTML comments from release selections."""
+    lines: list[str] = []
+    in_comment = False
+    fence = ""
+    for line in body.splitlines():
+        match = FENCE.match(line)
+        if fence:
+            if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not match.group(2).strip():
+                fence = ""
+            continue
+        # A fence's contents, including its info string, cannot start an HTML comment.
+        if not in_comment and match and (match.group(1)[0] != "`" or "`" not in match.group(2)):
+            fence = match.group(1)
+            continue
+
+        visible = ""
+        while line:
+            if in_comment:
+                end = line.find("-->")
+                if end < 0:
+                    break
+                line = line[end + 3 :]
+                in_comment = False
+            else:
+                start = _comment_start(line)
+                if start < 0:
+                    visible += line
+                    break
+                visible += line[:start]
+                line = line[start + 4 :]
+                in_comment = True
+        lines.append(visible)
+    return lines
 
 
 def parse_release_section(body: str) -> dict[str, str]:
@@ -31,7 +84,7 @@ def parse_release_section(body: str) -> dict[str, str]:
     A missing section means no release was requested. If a section is present,
     selections must use the documented nested package/type checkbox structure.
     """
-    lines = body.splitlines()
+    lines = visible_release_lines(body)
     headings = [index for index, line in enumerate(lines) if RELEASE_HEADING.fullmatch(line)]
     if not headings:
         return {}
@@ -94,8 +147,8 @@ def parse_release_section(body: str) -> dict[str, str]:
     return selections
 
 
-def latest_tag_version(package: str, tags: list[str] | None = None) -> str:
-    """Return the highest stable X.Y.Z tag for a package."""
+def _latest_stable_tag(package: str, tags: list[str] | None = None) -> tuple[str, str]:
+    """Return the highest stable version and its actual Git tag."""
     if package not in PACKAGES:
         raise ReleaseError(f"Unknown package: {package}")
     if tags is None:
@@ -111,7 +164,7 @@ def latest_tag_version(package: str, tags: list[str] | None = None) -> str:
             raise ReleaseError(f"Could not list {package} release tags.") from error
         tags = result.stdout.splitlines()
 
-    versions: list[tuple[tuple[int, int, int], str]] = []
+    versions: list[tuple[tuple[int, int, int], str, str]] = []
     prefix = f"{package}-"
     for tag in tags:
         if not tag.startswith(prefix):
@@ -119,10 +172,16 @@ def latest_tag_version(package: str, tags: list[str] | None = None) -> str:
         match = STABLE_VERSION.fullmatch(tag.removeprefix(prefix))
         if match:
             parts = tuple(map(int, match.groups()))
-            versions.append((parts, ".".join(map(str, parts))))
+            versions.append((parts, ".".join(map(str, parts)), tag))
     if not versions:
         raise ReleaseError(f"No stable {package}-X.Y.Z release tag was found.")
-    return max(versions)[1]
+    _, version, tag = max(versions)
+    return version, tag
+
+
+def latest_tag_version(package: str, tags: list[str] | None = None) -> str:
+    """Return the highest stable X.Y.Z version for a package."""
+    return _latest_stable_tag(package, tags)[0]
 
 
 def bumped_version(version: str, release_type: str) -> str:
@@ -177,7 +236,21 @@ def next_release_version(package: str, release_type: str, commit: str) -> str:
     existing = stable_tag_for_commit(package, commit)
     if existing is not None:
         return existing
-    return bumped_version(latest_tag_version(package), release_type)
+    version, tag = _latest_stable_tag(package)
+    try:
+        result = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", f"refs/tags/{tag}", commit],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+        )
+    except FileNotFoundError as error:
+        raise ReleaseError(f"Could not inspect the latest stable {package} tag.") from error
+    if result.returncode == 1:
+        raise ReleaseError(f"Release commit does not contain the latest stable {package} tag {tag}.")
+    if result.returncode != 0:
+        raise ReleaseError(f"Could not inspect the latest stable {package} tag {tag}.")
+    return bumped_version(version, release_type)
 
 
 def _validate_commit(commit: Any) -> str:
