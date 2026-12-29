@@ -190,26 +190,38 @@ def create_release_plan(
     event_name: str,
     event: dict[str, Any],
     *,
+    associated_pull_requests: list[dict[str, Any]] | None = None,
     manual_package: str = "",
     manual_version: str = "",
-    manual_commit: str = "",
     workflow_ref: str = "",
     workflow_sha: str = "",
 ) -> list[dict[str, str]]:
     """Create matrix entries for automatic merged-PR or manual releases."""
-    if event_name == "pull_request_target":
-        if event.get("action") != "closed":
+    if event_name == "push":
+        if event.get("ref") != "refs/heads/main" or event.get("deleted") is True:
             return []
-        pull_request = event.get("pull_request") or {}
-        if pull_request.get("merged") is not True:
+        if associated_pull_requests is None:
+            raise ReleaseError("Pull requests associated with the main commit were not provided.")
+        merged_pull_requests = [
+            pull_request
+            for pull_request in associated_pull_requests
+            if pull_request.get("state") == "closed"
+            and pull_request.get("merged_at")
+            and (pull_request.get("base") or {}).get("ref") == "main"
+        ]
+        if not merged_pull_requests:
             return []
-        if (pull_request.get("base") or {}).get("ref") != "main":
-            raise ReleaseError("Automatic releases are only supported for PRs merged into main.")
+        if len(merged_pull_requests) != 1:
+            raise ReleaseError("Could not identify a unique merged PR for this main commit; recover manually.")
 
-        selections = parse_release_section(pull_request.get("body") or "")
+        pull_request = merged_pull_requests[0]
+        body = pull_request.get("body") or ""
+        if not isinstance(body, str):
+            raise ReleaseError("The associated PR description is not valid text.")
+        selections = parse_release_section(body)
         if not selections:
             return []
-        commit = _validate_commit(pull_request.get("merge_commit_sha"))
+        commit = _validate_commit(event.get("after"))
         return [
             {
                 "package": package,
@@ -227,9 +239,7 @@ def create_release_plan(
             raise ReleaseError(f"Unknown package: {manual_package}")
         if not RELEASE_VERSION.fullmatch(manual_version):
             raise ReleaseError("Release version must be a semantic version like 1.2.3 or 1.2.3-rc.1.")
-        commit = _validate_commit(manual_commit)
-        if commit.lower() != workflow_sha.lower():
-            raise ReleaseError("Manual release commit must match the selected main commit.")
+        commit = _validate_commit(workflow_sha)
         return [{"package": manual_package, "version": manual_version, "commit": commit}]
 
     raise ReleaseError(f"Unsupported release event: {event_name or '(empty)'}")
@@ -253,12 +263,21 @@ def main() -> int:
             event_path = os.environ.get("GITHUB_EVENT_PATH", "")
             with Path(event_path).open(encoding="utf-8") as event_file:
                 event = json.load(event_file)
+            associated_pull_requests = None
+            if os.environ.get("GITHUB_EVENT_NAME", "") == "push":
+                pull_requests_path = os.environ.get("RELEASE_PULL_REQUESTS_FILE", "")
+                if not pull_requests_path:
+                    raise ReleaseError("Associated PR data was not provided for the main push.")
+                with Path(pull_requests_path).open(encoding="utf-8") as pull_requests_file:
+                    associated_pull_requests = json.load(pull_requests_file)
+                if not isinstance(associated_pull_requests, list):
+                    raise ReleaseError("Associated PR data must be a JSON array.")
             releases = create_release_plan(
                 os.environ.get("GITHUB_EVENT_NAME", ""),
                 event,
+                associated_pull_requests=associated_pull_requests,
                 manual_package=os.environ.get("RELEASE_PACKAGE", ""),
                 manual_version=os.environ.get("RELEASE_VERSION", ""),
-                manual_commit=os.environ.get("RELEASE_COMMIT", ""),
                 workflow_ref=os.environ.get("GITHUB_REF", ""),
                 workflow_sha=os.environ.get("GITHUB_SHA", ""),
             )

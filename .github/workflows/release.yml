@@ -2,8 +2,7 @@
 name: release
 
 on:
-  pull_request_target:
-    types: [closed]
+  push:
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -17,17 +16,15 @@ on:
       release-version:
         description: "Version to release, without a leading v (for example: 1.2.3)"
         required: true
-      release-commit:
-        description: Commit SHA that the release must publish
-        required: true
 
 jobs:
   plan:
     name: Plan release(s)
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       releases: ${{ steps.release-plan.outputs.releases }}
       matrix: ${{ steps.release-plan.outputs.matrix }}
@@ -45,12 +42,18 @@ jobs:
         with:
           python-version-file: ".python-version"
 
+      - name: Find PR associated with the main commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" > "$RUNNER_TEMP/pull-requests.json"
+
       - name: Plan release(s)
         id: release-plan
         env:
           RELEASE_PACKAGE: ${{ inputs.app-path }}
           RELEASE_VERSION: ${{ inputs.release-version }}
-          RELEASE_COMMIT: ${{ inputs.release-commit }}
+          RELEASE_PULL_REQUESTS_FILE: ${{ runner.temp }}/pull-requests.json
         run: |
           set -euo pipefail
           releases="$(python scripts/release.py plan)"
@@ -75,7 +78,7 @@ jobs:
       packages: write
     concurrency:
       group: release-${{ matrix.release.package }}
-      queue: max
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -93,15 +96,6 @@ jobs:
       - name: Checkout release commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ matrix.release.commit }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Checkout trusted release planner
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.sha }}
-          path: planner
           fetch-depth: 0
           persist-credentials: false
 
@@ -130,7 +124,7 @@ jobs:
           if [[ -n "$REQUESTED_VERSION" ]]; then
             version="$REQUESTED_VERSION"
           else
-            version="$(python planner/scripts/release.py version --package "$APP_PATH" --release-type "$RELEASE_TYPE" --commit "$RELEASE_COMMIT")"
+            version="$(python scripts/release.py version --package "$APP_PATH" --release-type "$RELEASE_TYPE" --commit "$RELEASE_COMMIT")"
           fi
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=$APP_PATH-$version" >> "$GITHUB_ENV"

@@ -70,9 +70,9 @@ uv run pre-commit run --all-files
 
 ## Releases
 
-To release a package when merging a pull request into `main`, check the package and exactly one bump type in the PR's **Release** section. The release workflow calculates the next version from that package's latest stable Git tag, builds the image from the PR's merge commit, and creates the GitHub release and tag. Stable releases also update the image's `latest` tag. Leave the package checkboxes unchecked for changes that should not trigger a release.
+To release a package when merging a pull request into `main`, check the package and exactly one bump type in the PR's **Release** section. On the resulting push to `main`, the release workflow finds the PR associated with that commit, calculates the next version from the package's latest stable Git tag, builds the image from the pushed commit, and creates the GitHub release and tag. Stable releases also update the image's `latest` tag. Direct pushes without an associated merged PR and PRs with unchecked release boxes do not trigger a release.
 
-The release workflow processes requests serially, including requests that select both packages. It does not push commits to `main` or change `pyproject.toml` or `uv.lock`; release tags and image versions are independent of those project metadata versions. If an automatic release fails, inspect the `release` workflow run and use its **Re-run jobs** option when safe. The workflow also remains manually dispatchable from `main` for prereleases or recovery; manual dispatch requires the package, version, and exact current `main` commit.
+Releases for the same package are serialized; MCP and indexer releases can run independently. GitHub Actions keeps at most one pending job per concurrency group, so a later same-package release may replace an earlier pending run. Check workflow runs after busy merge periods and manually dispatch any canceled release. The workflow does not push commits to `main` or change `pyproject.toml` or `uv.lock`; release tags and image versions are independent of those project metadata versions. If a release fails, inspect the `release` workflow run and use **Re-run jobs** when safe. The workflow also remains manually dispatchable from `main` for prereleases or recovery; manual dispatch builds the current selected `main` commit.
 
 Run Ruff linting:
 

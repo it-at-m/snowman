@@ -117,19 +117,18 @@ class ReleasePlanningTests(unittest.TestCase):
 
 
 class ReleasePlanTests(unittest.TestCase):
-    def test_merged_pull_request_plans_each_selected_package_from_its_latest_tag(self) -> None:
+    def test_main_push_plans_each_selected_package_from_associated_merged_pr(self) -> None:
         merge_sha = "a" * 40
-        event = {
-            "action": "closed",
-            "pull_request": {
-                "merged": True,
+        event = {"ref": "refs/heads/main", "after": merge_sha, "deleted": False}
+        pull_requests = [
+            {
+                "state": "closed",
+                "merged_at": "2026-01-01T00:00:00Z",
                 "base": {"ref": "main"},
-                "merge_commit_sha": merge_sha,
                 "body": "## Release\n- [x] mcp\n  - [x] minor\n- [x] indexer\n  - [x] patch\n",
-            },
-        }
-        with patch.object(release, "latest_tag_version", side_effect=["1.4.2", "0.9.8"]):
-            plan = release.create_release_plan("pull_request_target", event)
+            }
+        ]
+        plan = release.create_release_plan("push", event, associated_pull_requests=pull_requests)
 
         self.assertEqual(
             [
@@ -139,56 +138,69 @@ class ReleasePlanTests(unittest.TestCase):
             plan,
         )
 
-    def test_unmerged_pull_request_is_no_op(self) -> None:
+    def test_main_push_without_associated_merged_pr_is_no_op(self) -> None:
         self.assertEqual(
             [],
             release.create_release_plan(
-                "pull_request_target",
-                {"action": "closed", "pull_request": {"merged": False}},
+                "push",
+                {"ref": "refs/heads/main", "after": "a" * 40},
+                associated_pull_requests=[],
             ),
         )
 
-    def test_merged_pull_request_without_release_section_is_no_op(self) -> None:
-        event = {
-            "action": "closed",
-            "pull_request": {
-                "merged": True,
+    def test_associated_merged_pr_without_release_section_is_no_op(self) -> None:
+        event = {"ref": "refs/heads/main", "after": "b" * 40}
+        pull_requests = [
+            {
+                "state": "closed",
+                "merged_at": "2026-01-01T00:00:00Z",
                 "base": {"ref": "main"},
-                "merge_commit_sha": "b" * 40,
                 "body": "## Summary\nNo release requested.\n",
-            },
-        }
+            }
+        ]
         with patch.object(release, "latest_tag_version") as latest_tag_version:
-            self.assertEqual([], release.create_release_plan("pull_request_target", event))
+            self.assertEqual(
+                [],
+                release.create_release_plan("push", event, associated_pull_requests=pull_requests),
+            )
         latest_tag_version.assert_not_called()
 
-    def test_automatic_release_rejects_non_main_base_and_invalid_sha(self) -> None:
-        event = {
-            "action": "closed",
-            "pull_request": {
-                "merged": True,
-                "base": {"ref": "release"},
-                "merge_commit_sha": "c" * 40,
+    def test_automatic_release_rejects_non_main_push_and_invalid_sha(self) -> None:
+        event = {"ref": "refs/heads/release", "after": "c" * 40}
+        associated_pull_requests = [
+            {
+                "state": "closed",
+                "merged_at": "2026-01-01T00:00:00Z",
+                "base": {"ref": "main"},
                 "body": "## Release\n- [x] mcp\n  - [x] patch\n",
-            },
-        }
-        with self.assertRaisesRegex(release.ReleaseError, "only supported.*main"):
-            release.create_release_plan("pull_request_target", event)
+            }
+        ]
+        self.assertEqual(
+            [],
+            release.create_release_plan(
+                "push",
+                event,
+                associated_pull_requests=associated_pull_requests,
+            ),
+        )
 
-        event["pull_request"]["base"]["ref"] = "main"
-        event["pull_request"]["merge_commit_sha"] = "not-a-sha"
+        event["ref"] = "refs/heads/main"
+        event["after"] = "not-a-sha"
         with patch.object(release, "latest_tag_version", return_value="1.0.0"):
             with self.assertRaisesRegex(release.ReleaseError, "full Git commit SHA"):
-                release.create_release_plan("pull_request_target", event)
+                release.create_release_plan(
+                    "push",
+                    event,
+                    associated_pull_requests=associated_pull_requests,
+                )
 
-    def test_manual_release_preserves_prerelease_support_and_requires_main_head(self) -> None:
+    def test_manual_release_preserves_prerelease_support_and_uses_main_commit(self) -> None:
         sha = "d" * 40
         plan = release.create_release_plan(
             "workflow_dispatch",
             {},
             manual_package="mcp",
             manual_version="1.2.3-rc.1",
-            manual_commit=sha,
             workflow_ref="refs/heads/main",
             workflow_sha=sha,
         )
@@ -200,12 +212,11 @@ class ReleasePlanTests(unittest.TestCase):
                 {},
                 manual_package="mcp",
                 manual_version="1.2.3",
-                manual_commit=sha,
                 workflow_ref="refs/heads/feature",
                 workflow_sha=sha,
             )
 
-    def test_manual_release_requires_valid_version_and_current_main_commit(self) -> None:
+    def test_manual_release_requires_valid_version_and_main_commit_sha(self) -> None:
         sha = "e" * 40
         with self.assertRaisesRegex(release.ReleaseError, "semantic version"):
             release.create_release_plan(
@@ -213,19 +224,17 @@ class ReleasePlanTests(unittest.TestCase):
                 {},
                 manual_package="mcp",
                 manual_version="1.2.3-foo",
-                manual_commit=sha,
                 workflow_ref="refs/heads/main",
                 workflow_sha=sha,
             )
-        with self.assertRaisesRegex(release.ReleaseError, "must match"):
+        with self.assertRaisesRegex(release.ReleaseError, "full Git commit SHA"):
             release.create_release_plan(
                 "workflow_dispatch",
                 {},
                 manual_package="mcp",
                 manual_version="1.2.3",
-                manual_commit=sha,
                 workflow_ref="refs/heads/main",
-                workflow_sha="f" * 40,
+                workflow_sha="not-a-sha",
             )
 
 
@@ -235,18 +244,20 @@ class ReleaseWorkflowTests(unittest.TestCase):
         cls.root = Path(__file__).resolve().parents[2]
         cls.workflow = (cls.root / ".github/workflows/release.yml").read_text(encoding="utf-8")
 
-    def test_workflow_runs_only_for_merged_prs_and_keeps_manual_dispatch(self) -> None:
-        self.assertIn("pull_request_target:", self.workflow)
-        self.assertIn("types: [closed]", self.workflow)
-        self.assertIn("github.event.pull_request.merged == true", self.workflow)
+    def test_workflow_uses_main_push_and_keeps_manual_dispatch(self) -> None:
+        self.assertIn("push:", self.workflow)
+        self.assertIn("branches: [main]", self.workflow)
+        self.assertNotIn("pull_request_target:", self.workflow)
+        self.assertIn("commits/${GITHUB_SHA}/pulls", self.workflow)
         self.assertIn("workflow_dispatch:", self.workflow)
-        self.assertIn("release-commit:", self.workflow)
+        self.assertIn("release-version:", self.workflow)
 
     def test_workflow_serializes_releases_and_publishes_the_planned_commit(self) -> None:
         self.assertIn("group: release-${{ matrix.release.package }}", self.workflow)
-        self.assertIn("queue: max", self.workflow)
+        self.assertIn("cancel-in-progress: false", self.workflow)
         self.assertIn("max-parallel: 2", self.workflow)
-        self.assertIn("ref: ${{ matrix.release.commit }}", self.workflow)
+        self.assertNotIn("ref: ${{ matrix.release.commit }}", self.workflow)
+        self.assertIn('actual_commit="$(git rev-parse HEAD)"', self.workflow)
         self.assertIn('--release-type "$RELEASE_TYPE" --commit "$RELEASE_COMMIT"', self.workflow)
         self.assertIn('--target "${RELEASE_COMMIT}"', self.workflow)
         self.assertIn("org.opencontainers.image.revision=${{ matrix.release.commit }}", self.workflow)
